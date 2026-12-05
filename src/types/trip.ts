@@ -397,7 +397,7 @@ export interface ConfirmedVoucher {
   subtitle: string
   dateOrSlot: string
   totalUsd: number
-  status: 'Confirmed (Sandbox)'
+  status: string
   issuedAt: string
 }
 
@@ -408,13 +408,15 @@ export interface BookingRecord {
   travelerName: string
   travelerEmail: string
   travelerPhone: string
-  paymentMethod: 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
+  paymentMethod: 'stripe-checkout' | 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
   subtotalUsd: number
   taxesAndFeesUsd: number
   discountUsd: number
   totalPaidUsd: number
   promoCode?: string
-  status: 'Confirmed (Sandbox Test Payment)'
+  status: string
+  stripeSessionId?: string
+  verifiedAt?: string
   vouchers: ConfirmedVoucher[]
   mode: 'api-verified' | 'local-sandbox'
 }

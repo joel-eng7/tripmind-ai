@@ -156,29 +156,48 @@ export interface CheckoutPayload {
   travelerName: string
   travelerEmail: string
   travelerPhone: string
-  paymentMethod: 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
+  paymentMethod: 'stripe-checkout' | 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
   promoCode?: string
+}
+
+export interface CheckoutResponse {
+  pending?: boolean
+  checkoutUrl?: string
+  stripeSessionId?: string
+  bookingRef: string
+  record?: BookingRecord
 }
 
 export async function submitBookingCheckout(
   payload: CheckoutPayload,
-): Promise<BookingRecord> {
+): Promise<CheckoutResponse | BookingRecord> {
   const selectedItems = payload.items.filter((i) => i.selected)
+  let networkFailed = false
   try {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 4000)
+    const timer = setTimeout(() => controller.abort(), 9000)
     const res = await fetch('/api/bookings/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ ...payload, items: selectedItems }),
       signal: controller.signal,
     })
     clearTimeout(timer)
+    const json = (await res.json()) as (CheckoutResponse & { error?: string }) | (BookingRecord & { error?: string })
     if (res.ok) {
-      return (await res.json()) as BookingRecord
+      return json
     }
-  } catch {
-    // Graceful local sandbox checkout fallback when offline
+    throw new Error(json.error || `Checkout failed (HTTP ${res.status})`)
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('fetch') && err.name !== 'AbortError') {
+      throw err
+    }
+    networkFailed = true
+  }
+
+  if (!networkFailed) {
+    throw new Error('Checkout failed.')
   }
 
   const subtotalUsd = Math.round(selectedItems.reduce((s, i) => s + i.totalUsd, 0))
@@ -201,7 +220,7 @@ export async function submitBookingCheckout(
     discountUsd,
     totalPaidUsd,
     promoCode: cleanPromo === 'TRIP10' ? 'TRIP10' : undefined,
-    status: 'Confirmed (Sandbox Test Payment)',
+    status: 'Confirmed (Offline Local Sandbox)',
     vouchers: selectedItems.map((item) => ({
       voucherCode: localRef('VCH'),
       pnr: localRef('TM'),
@@ -210,7 +229,7 @@ export async function submitBookingCheckout(
       subtitle: item.subtitle,
       dateOrSlot: item.dateOrSlot,
       totalUsd: item.totalUsd,
-      status: 'Confirmed (Sandbox)',
+      status: 'Confirmed (Offline Sandbox)',
       issuedAt,
     })),
     mode: 'local-sandbox',

@@ -12,7 +12,19 @@ import {
   replanTripWithAi,
   submitBookingCheckout,
   type CheckoutPayload,
+  type CheckoutResponse,
 } from '../services/apiServices'
+import {
+  deleteCloudTripApi,
+  fetchAuthMe,
+  fetchCloudBookingsApi,
+  fetchCloudTripsAndState,
+  loginAccountApi,
+  logoutAccountApi,
+  pushCloudTripsAndState,
+  registerAccountApi,
+  type AuthUser,
+} from '../services/cloudAuthService'
 import {
   detectApproximateIpLocation,
   detectBrowserHomeLocation,
@@ -122,7 +134,22 @@ interface TripContextValue {
   refreshBookingCartFromTrip: () => void
   checkoutBookings: (
     details: Omit<CheckoutPayload, 'tripId' | 'items'>,
-  ) => Promise<BookingRecord>
+  ) => Promise<{ pending?: boolean; checkoutUrl?: string; record?: BookingRecord }>
+  recordConfirmedBooking: (record: BookingRecord) => void
+  // Cloud Accounts & Neon Postgres Sync
+  user: AuthUser | null
+  authLoading: boolean
+  authModalOpen: boolean
+  setAuthModalOpen: (open: boolean) => void
+  cloudTrips: Itinerary[]
+  cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error'
+  cloudLastSyncedAt: string | null
+  loginAccount: (email: string, password: string) => Promise<void>
+  registerAccount: (name: string, email: string, password: string) => Promise<void>
+  logoutAccount: () => Promise<void>
+  syncNowToCloud: () => Promise<void>
+  loadCloudTrip: (trip: Itinerary) => void
+  deleteCloudTrip: (tripId: string) => Promise<void>
   currentTrip: Itinerary
   savedTrips: Itinerary[]
   isPlanning: boolean
@@ -327,6 +354,12 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
   const [isPlanning, setIsPlanning] = useState(false)
   const [planError, setPlanError] = useState<string | null>(null)
   const [assistantOpen, setAssistantOpen] = useState(false)
+  const [user, setUser] = useState<AuthUser | null>(null)
+  const [authLoading, setAuthLoading] = useState<boolean>(true)
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false)
+  const [cloudTrips, setCloudTrips] = useState<Itinerary[]>([])
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
+  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string | null>(null)
   const [messages, setMessages] = useState<AssistantMessage[]>([
     {
       id: 'welcome-msg',
@@ -438,6 +471,164 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setBookingCart(buildTripBookingCart(currentTrip, homeLocation))
   }, [currentTrip.id, homeLocation])
+
+  async function hydrateFromCloudForUser() {
+    try {
+      const [cloudState, cloudBookings] = await Promise.all([
+        fetchCloudTripsAndState(),
+        fetchCloudBookingsApi(),
+      ])
+      if (cloudState.trips?.length) {
+        setCloudTrips(cloudState.trips)
+        setSavedTrips((prev) => {
+          const map = new Map<string, Itinerary>()
+          for (const t of [...cloudState.trips, ...prev]) {
+            if (t?.id && !map.has(t.id)) map.set(t.id, t)
+          }
+          return Array.from(map.values()).slice(0, 20)
+        })
+      } else {
+        await pushCloudTripsAndState({
+          trips: [currentTrip],
+          savedGemIds,
+          savedAttractionIds,
+          homeLocation,
+        })
+        setCloudTrips([currentTrip])
+      }
+      if (cloudState.savedGemIds?.length) {
+        setSavedGemIds((prev) => Array.from(new Set([...prev, ...cloudState.savedGemIds])))
+      }
+      if (cloudState.savedAttractionIds?.length) {
+        setSavedAttractionIds((prev) =>
+          Array.from(new Set([...prev, ...cloudState.savedAttractionIds])),
+        )
+      }
+      if (cloudBookings.length) {
+        setConfirmedBookings((prev) => {
+          const map = new Map<string, BookingRecord>()
+          for (const b of [...cloudBookings, ...prev]) {
+            if (b?.bookingRef && !map.has(b.bookingRef)) map.set(b.bookingRef, b)
+          }
+          return Array.from(map.values()).slice(0, 20)
+        })
+      }
+      setCloudLastSyncedAt(cloudState.syncedAt || new Date().toISOString())
+      setCloudSyncStatus('synced')
+    } catch {
+      setCloudSyncStatus('error')
+    }
+  }
+
+  // Check authenticated session on startup
+  useEffect(() => {
+    let active = true
+    fetchAuthMe()
+      .then((res) => {
+        if (!active) return
+        if (res.authenticated && res.user) {
+          setUser(res.user)
+          void hydrateFromCloudForUser()
+        }
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false)
+      })
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Auto-sync signed-in user's trips and saved items to Neon Postgres
+  useEffect(() => {
+    if (!user || effectiveOfflineMode) return
+    const timer = setTimeout(() => {
+      setCloudSyncStatus('syncing')
+      pushCloudTripsAndState({
+        trip: currentTrip,
+        savedGemIds,
+        savedAttractionIds,
+        homeLocation,
+      })
+        .then((res) => {
+          setCloudLastSyncedAt(res.syncedAt || new Date().toISOString())
+          setCloudSyncStatus('synced')
+          setCloudTrips((prev) => {
+            const next = prev.filter((t) => t.id !== currentTrip.id)
+            return [currentTrip, ...next].slice(0, 20)
+          })
+        })
+        .catch(() => setCloudSyncStatus('error'))
+    }, 900)
+    return () => clearTimeout(timer)
+  }, [user, effectiveOfflineMode, currentTrip, savedGemIds, savedAttractionIds, homeLocation])
+
+  async function loginAccount(email: string, password: string) {
+    const res = await loginAccountApi({ email, password })
+    setUser(res.user)
+    await hydrateFromCloudForUser()
+  }
+
+  async function registerAccount(name: string, email: string, password: string) {
+    const res = await registerAccountApi({
+      name,
+      email,
+      password,
+      homeCity: homeLocation.city,
+      homeCountry: homeLocation.country,
+      homeCurrency: homeCurrencyCode,
+    })
+    setUser(res.user)
+    await pushCloudTripsAndState({
+      trips: savedTrips.length ? savedTrips : [currentTrip],
+      savedGemIds,
+      savedAttractionIds,
+      homeLocation,
+    })
+    await hydrateFromCloudForUser()
+  }
+
+  async function logoutAccount() {
+    await logoutAccountApi()
+    setUser(null)
+    setCloudTrips([])
+    setCloudSyncStatus('idle')
+  }
+
+  async function syncNowToCloud() {
+    if (!user) return
+    setCloudSyncStatus('syncing')
+    try {
+      const res = await pushCloudTripsAndState({
+        trips: Array.from(
+          new Map([currentTrip, ...savedTrips].map((t) => [t.id, t])).values(),
+        ).slice(0, 15),
+        savedGemIds,
+        savedAttractionIds,
+        homeLocation,
+      })
+      setCloudLastSyncedAt(res.syncedAt || new Date().toISOString())
+      setCloudSyncStatus('synced')
+      const fresh = await fetchCloudTripsAndState()
+      if (fresh.trips) setCloudTrips(fresh.trips)
+    } catch {
+      setCloudSyncStatus('error')
+    }
+  }
+
+  function loadCloudTrip(trip: Itinerary) {
+    setCurrentTrip(trip)
+    setActiveCityId(trip.city.id)
+    setSavedTrips((prev) => [trip, ...prev.filter((t) => t.id !== trip.id)].slice(0, 20))
+  }
+
+  async function deleteCloudTrip(tripId: string) {
+    setCloudTrips((prev) => prev.filter((t) => t.id !== tripId))
+    if (user) {
+      await deleteCloudTripApi(tripId).catch(() => {})
+    }
+  }
 
   // Fetch live exchange rates & detect approximate IP location once per session
   useEffect(() => {
@@ -847,15 +1038,11 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
     setBookingCart(buildTripBookingCart(currentTrip, homeLocation))
   }
 
-  async function checkoutBookings(
-    details: Omit<CheckoutPayload, 'tripId' | 'items'>,
-  ): Promise<BookingRecord> {
-    const record = await submitBookingCheckout({
-      ...details,
-      tripId: currentTrip.id,
-      items: bookingCart,
+  function recordConfirmedBooking(record: BookingRecord) {
+    setConfirmedBookings((prev) => {
+      const next = prev.filter((b) => b.bookingRef !== record.bookingRef)
+      return [record, ...next].slice(0, 20)
     })
-    setConfirmedBookings((prev) => [record, ...prev].slice(0, 12))
     // Mark related stay/rail preparation checklist items done automatically
     setCurrentTrip((prev) => ({
       ...prev,
@@ -863,7 +1050,28 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
         chk.id === 'chk-stay' || chk.id === 'chk-rail' ? { ...chk, done: true } : chk,
       ),
     }))
-    return record
+  }
+
+  async function checkoutBookings(
+    details: Omit<CheckoutPayload, 'tripId' | 'items'>,
+  ): Promise<{ pending?: boolean; checkoutUrl?: string; record?: BookingRecord }> {
+    const res = await submitBookingCheckout({
+      ...details,
+      tripId: currentTrip.id,
+      items: bookingCart,
+    })
+
+    if ('checkoutUrl' in res && res.checkoutUrl) {
+      return {
+        pending: true,
+        checkoutUrl: res.checkoutUrl,
+        record: (res as CheckoutResponse).record,
+      }
+    }
+
+    const record = res as BookingRecord
+    recordConfirmedBooking(record)
+    return { pending: false, record }
   }
 
   async function toggleSaveHiddenGem(gem: HiddenGem) {
@@ -1105,6 +1313,20 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
         addCustomCartItem,
         refreshBookingCartFromTrip,
         checkoutBookings,
+        recordConfirmedBooking,
+        user,
+        authLoading,
+        authModalOpen,
+        setAuthModalOpen,
+        cloudTrips,
+        cloudSyncStatus,
+        cloudLastSyncedAt,
+        loginAccount,
+        registerAccount,
+        logoutAccount,
+        syncNowToCloud,
+        loadCloudTrip,
+        deleteCloudTrip,
         currentTrip,
         savedTrips,
         isPlanning,

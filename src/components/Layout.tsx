@@ -15,6 +15,8 @@ import {
   ShieldAlert,
   Sparkles,
   Train,
+  User,
+  UserCheck,
   Utensils,
   Wifi,
   WifiOff,
@@ -25,6 +27,7 @@ import { CITY_BY_ID } from '../data/countries'
 import { CURRENCY_CATALOG, getCurrencyByCode } from '../services/currencyService'
 import { PRESET_HOME_LOCATIONS } from '../services/weatherAndGeoService'
 import { AiAssistantDrawer } from './AiAssistantDrawer'
+import { AuthModal } from './AuthModal'
 import {
   LenisAmbientBackdrop,
   LenisCursorRing,
@@ -59,6 +62,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     manualOfflineMode,
     setManualOfflineMode,
     pendingSyncCount,
+    user,
+    setAuthModalOpen,
   } = useTrip()
   const homeCurrency = getCurrencyByCode(homeCurrencyCode)
   const localCurrency = getCurrencyByCode(activeLocalCurrencyCode)
@@ -475,6 +480,26 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
             <button
               type="button"
+              onClick={() => setAuthModalOpen(true)}
+              aria-label={user ? `Account ${user.name}` : 'Sign In or Create Account'}
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-ui text-xs font-semibold transition ${
+                user
+                  ? 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20'
+                  : 'border-white/15 bg-white/5 text-[#efefef] hover:border-[#ff98a2]'
+              }`}
+            >
+              {user ? (
+                <UserCheck className="h-3.5 w-3.5 text-emerald-300" />
+              ) : (
+                <User className="h-3.5 w-3.5 text-[#ff98a2]" />
+              )}
+              <span className="max-w-[90px] truncate">
+                {user ? user.name.split(' ')[0] : 'Sign In'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAssistantOpen(true)}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#9270FF]/40 bg-[#9270FF]/15 px-3 py-1.5 font-ui text-xs font-semibold text-[#E9E4FF] hover:bg-[#9270FF]/25 transition"
             >
@@ -537,6 +562,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   </motion.div>
                 )
               })}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false)
+                  setAuthModalOpen(true)
+                }}
+                className="col-span-2 flex items-center justify-center gap-2 rounded-lg border border-[#ff98a2]/40 bg-[#ff98a2]/15 px-3 py-2 text-xs font-bold text-[#ff98a2]"
+              >
+                {user ? <UserCheck className="h-4 w-4" /> : <User className="h-4 w-4" />}
+                {user ? `Account: ${user.name} (Synced)` : 'Sign In / Cloud Sync'}
+              </button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -648,6 +684,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </nav>
 
       <AiAssistantDrawer />
+      <AuthModal />
     </div>
   )
 }

@@ -69,7 +69,7 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
   })
   const place = scored[0]
 
-  const [weatherData, countryData] = await Promise.all([
+  const [weatherData, countryData, photonData] = await Promise.all([
     place
       ? fetchJsonWithTimeout(
           `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,weather_code&timezone=auto`,
@@ -78,6 +78,11 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
     place?.country_code
       ? fetchJsonWithTimeout(
           `https://restcountries.com/v3.1/alpha/${encodeURIComponent(place.country_code)}?fields=name,capital,currencies,languages,region`,
+        )
+      : Promise.resolve(null),
+    place
+      ? fetchJsonWithTimeout(
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(`museum ${place.name}`)}&lat=${place.latitude}&lon=${place.longitude}&limit=5&lang=en`,
         )
       : Promise.resolve(null),
   ])
@@ -100,6 +105,16 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
     lines.push(
       `\n• Live Current Weather: ${Math.round(weatherData.current.temperature_2m)}°C (Open-Meteo real-time reading)`,
     )
+  }
+
+  const osmFeatures = Array.isArray(photonData?.features)
+    ? photonData.features
+        .map((f) => f?.properties?.name)
+        .filter((n) => typeof n === 'string' && n.trim().length > 1)
+    : []
+  const uniqueSpots = Array.from(new Set(osmFeatures)).slice(0, 4)
+  if (uniqueSpots.length > 0) {
+    lines.push(`• Live OpenStreetMap Highlights Nearby: ${uniqueSpots.join(' • ')}`)
   }
 
   if (countryData) {

@@ -1,10 +1,11 @@
-import { useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   ArrowRight,
   BedDouble,
   Check,
   CheckCircle2,
+  Cloud,
   CreditCard,
   Download,
   Lock,
@@ -21,6 +22,7 @@ import { useLenisChoreography } from '../components/motion/LenisEffects'
 import { useTrip } from '../context/TripContext'
 import { CITIES, CITY_BY_ID } from '../data/countries'
 import { resolveAirportCode, searchFlightsBetween } from '../engine/bookingEngine'
+import { verifyStripeCheckoutSessionApi } from '../services/cloudAuthService'
 import { formatDualPrice } from '../services/currencyService'
 import type { BookingRecord, FlightCabin, FlightOption } from '../types/trip'
 
@@ -40,8 +42,13 @@ export function BookingCenterPage() {
     selectStayIntoCart,
     selectHotel,
     checkoutBookings,
+    recordConfirmedBooking,
     refreshBookingCartFromTrip,
+    user,
+    setAuthModalOpen,
+    effectiveOfflineMode,
   } = useTrip()
+  const [searchParams, setSearchParams] = useSearchParams()
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const destinationCountry = currentTrip.city.countryName
@@ -71,17 +78,72 @@ export function BookingCenterPage() {
     'Standard',
   )
 
-  // Checkout & Sandbox Payment State
+  // Checkout & Stripe / Sandbox Payment State
   const [travelerName, setTravelerName] = useState('')
   const [travelerEmail, setTravelerEmail] = useState('')
   const [travelerPhone, setTravelerPhone] = useState('')
   const [promoCode, setPromoCode] = useState('')
   const [paymentMethod, setPaymentMethod] = useState<
-    'card-test' | 'upi-sandbox' | 'wallet-sandbox'
-  >('card-test')
+    'stripe-checkout' | 'upi-sandbox' | 'wallet-sandbox'
+  >('stripe-checkout')
   const [paying, setPaying] = useState(false)
+  const [verifyingStripe, setVerifyingStripe] = useState(false)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
+  const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null)
   const [latestConfirmation, setLatestConfirmation] = useState<BookingRecord | null>(null)
+
+  useEffect(() => {
+    if (user) {
+      setTravelerName((prev) => prev || user.name)
+      setTravelerEmail((prev) => prev || user.email)
+    }
+  }, [user])
+
+  // Verify returning Stripe Checkout Session on redirect
+  useEffect(() => {
+    const stripeSessionId = searchParams.get('stripe_session_id')
+    const canceled = searchParams.get('stripe_canceled')
+
+    if (canceled) {
+      setCheckoutNotice('Stripe Checkout was canceled — your selected trip arrangements remain in your cart.')
+      setSearchParams({}, { replace: true })
+      return
+    }
+
+    if (!stripeSessionId) return
+    let active = true
+    setVerifyingStripe(true)
+    setCheckoutError(null)
+    verifyStripeCheckoutSessionApi(stripeSessionId)
+      .then((res) => {
+        if (!active) return
+        if (res.paid && res.booking) {
+          recordConfirmedBooking(res.booking)
+          setLatestConfirmation(res.booking)
+          setActiveTab('wallet')
+          setCheckoutNotice(
+            `Stripe payment verified (${res.booking.bookingRef}). Vouchers saved to Travel Wallet${user ? ' & synced to your Neon account' : ''}.`,
+          )
+        } else {
+          setCheckoutError(`Payment status is currently "${res.status}". Please complete payment if needed.`)
+        }
+      })
+      .catch((err) => {
+        if (!active) return
+        setCheckoutError(err instanceof Error ? err.message : 'Unable to verify Stripe payment.')
+      })
+      .finally(() => {
+        if (active) {
+          setVerifyingStripe(false)
+          setSearchParams({}, { replace: true })
+        }
+      })
+
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const originOptions = useMemo(() => {
     const base = [
@@ -148,6 +210,7 @@ export function BookingCenterPage() {
   async function handlePayAndConfirm(e: React.FormEvent) {
     e.preventDefault()
     setCheckoutError(null)
+    setCheckoutNotice(null)
     if (!travelerName.trim() || !travelerEmail.includes('@')) {
       setCheckoutError('Please enter traveler full name and a valid confirmation email.')
       return
@@ -156,17 +219,29 @@ export function BookingCenterPage() {
       setCheckoutError('Select at least one travel arrangement before confirming payment.')
       return
     }
+    if (effectiveOfflineMode && paymentMethod === 'stripe-checkout') {
+      setCheckoutError('Live Stripe Checkout requires an internet connection. Go online or choose Instant Sandbox Pass for offline testing.')
+      return
+    }
     setPaying(true)
     try {
-      const record = await checkoutBookings({
+      const result = await checkoutBookings({
         travelerName: travelerName.trim(),
         travelerEmail: travelerEmail.trim(),
         travelerPhone: travelerPhone.trim(),
         paymentMethod,
         promoCode: promoCode.trim(),
       })
-      setLatestConfirmation(record)
-      setActiveTab('wallet')
+      if (result.checkoutUrl) {
+        window.location.href = result.checkoutUrl
+        return
+      }
+      if (result.record) {
+        setLatestConfirmation(result.record)
+        setActiveTab('wallet')
+      }
+    } catch (err) {
+      setCheckoutError(err instanceof Error ? err.message : 'Checkout failed. Please try again.')
     } finally {
       setPaying(false)
     }
@@ -247,6 +322,26 @@ export function BookingCenterPage() {
           </Link>
         </div>
       </div>
+
+      {verifyingStripe && (
+        <div className="rounded-2xl border border-[#38D9FF]/40 bg-[#38D9FF]/10 px-4 py-3 text-xs font-semibold text-[#38D9FF] flex items-center gap-2">
+          <Sparkles className="h-4 w-4 animate-spin" />
+          Verifying your Stripe Checkout payment and issuing confirmed vouchers…
+        </div>
+      )}
+
+      {checkoutNotice && (
+        <div className="rounded-2xl border border-emerald-400/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200 flex items-center justify-between gap-2">
+          <span>{checkoutNotice}</span>
+          <button
+            type="button"
+            onClick={() => setCheckoutNotice(null)}
+            className="text-emerald-300 underline font-semibold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Booking Filter Tabs */}
       <div className="flex flex-wrap items-center gap-2">
@@ -833,9 +928,25 @@ export function BookingCenterPage() {
             </div>
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-semibold text-emerald-300">
               <ShieldCheck className="h-3 w-3" />
-              Sandbox Verified
+              Stripe Powered
             </span>
           </div>
+
+          {!user && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#38D9FF]/25 bg-[#38D9FF]/8 px-3 py-2 text-[11px] text-[#E2E8F0]">
+              <span className="flex items-center gap-1.5">
+                <Cloud className="h-3.5 w-3.5 text-[#38D9FF]" />
+                Sign in to save vouchers &amp; trips across devices
+              </span>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="font-bold text-[#ff98a2] hover:underline shrink-0"
+              >
+                Sign In
+              </button>
+            </div>
+          )}
 
           {/* Itemized Cart Breakdown */}
           <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
@@ -962,14 +1073,14 @@ export function BookingCenterPage() {
 
             <div className="space-y-1.5">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#b0b0b0]">
-                Payment Method (Sandbox Mode)
+                Payment Gateway
               </p>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
-                    { id: 'card-test', label: 'Card 4242' },
-                    { id: 'upi-sandbox', label: 'UPI Sandbox' },
-                    { id: 'wallet-sandbox', label: 'Digital Wallet' },
+                    { id: 'stripe-checkout', label: 'Stripe Card' },
+                    { id: 'upi-sandbox', label: 'Quick UPI Pass' },
+                    { id: 'wallet-sandbox', label: 'Instant Wallet' },
                   ] as const
                 ).map((pm) => (
                   <button
@@ -998,21 +1109,26 @@ export function BookingCenterPage() {
             <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] text-[#b0b0b0]">
               <Lock className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
               <span>
-                Sandbox Test Gateway: Issues instant PNR confirmation vouchers without charging real
-                funds.
+                {paymentMethod === 'stripe-checkout'
+                  ? 'Redirects to official Stripe Checkout (Sandbox test card 4242… supported) and stores verified vouchers in Neon Postgres.'
+                  : 'Instant local/API sandbox confirmation voucher mode for offline or fast simulation.'}
               </span>
             </div>
 
             <button
               type="submit"
-              disabled={paying || selectedItems.length === 0}
+              disabled={paying || verifyingStripe || selectedItems.length === 0}
               className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#ff98a2] py-3.5 text-xs font-bold uppercase tracking-wider text-black shadow-lg hover:brightness-105 disabled:opacity-45 transition"
             >
               <Sparkles className="h-4 w-4 shrink-0" />
               <span className="truncate">
                 {paying
-                  ? 'Verifying Booking Reservations…'
-                  : `PAY ${finalTotalDual.inlineText} & CONFIRM`}
+                  ? paymentMethod === 'stripe-checkout'
+                    ? 'Redirecting to Stripe Checkout…'
+                    : 'Verifying Booking Reservations…'
+                  : paymentMethod === 'stripe-checkout'
+                    ? `PAY ${finalTotalDual.inlineText} WITH STRIPE`
+                    : `PAY ${finalTotalDual.inlineText} & CONFIRM`}
               </span>
               <ArrowRight className="h-4 w-4 shrink-0" />
             </button>
