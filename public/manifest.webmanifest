@@ -1,0 +1,23 @@
+{
+  "name": "TripMind AI — Intelligent Travel OS",
+  "short_name": "TripMind AI",
+  "description": "3D Globe discovery, Hidden Gems explorer, AI travel itinerary planning, and full Offline Travel Companion.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#050104",
+  "theme_color": "#090105",
+  "icons": [
+    {
+      "src": "/tripmind-logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
