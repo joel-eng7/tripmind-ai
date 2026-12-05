@@ -16,17 +16,12 @@ import healthHandler from '../api/health.js'
 import planHandler from '../api/ai/plan.js'
 import replanHandler from '../api/ai/replan.js'
 import weatherHandler from '../api/weather/[city].js'
-import checkoutHandler from '../api/bookings/checkout.js'
-import verifyStripeHandler from '../api/bookings/verify-stripe.js'
-import bookingsIndexHandler from '../api/bookings/index.js'
+import bookingsActionHandler from '../api/bookings/[action].js'
 import geoDetectHandler from '../api/geo/detect.js'
 import hiddenGemsHandler from '../api/hidden-gems.js'
 import offlineSyncHandler from '../api/offline/sync.js'
 import liveDestinationHandler from '../api/destinations/live.js'
-import authRegisterHandler from '../api/auth/register.js'
-import authLoginHandler from '../api/auth/login.js'
-import authLogoutHandler from '../api/auth/logout.js'
-import authMeHandler from '../api/auth/me.js'
+import authActionHandler from '../api/auth/[action].js'
 import tripsHandler from '../api/trips/index.js'
 
 const PORT = Number(process.env.PORT) || 8787
@@ -77,6 +72,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://localhost:${PORT}`)
   const adaptedReq = {
     method: req.method,
+    url: req.url,
     body,
     query: Object.fromEntries(url.searchParams.entries()),
     headers: req.headers,
@@ -84,14 +80,19 @@ const server = http.createServer(async (req, res) => {
   const adaptedRes = wrapRes(res)
 
   if (url.pathname === '/api/health') return healthHandler(adaptedReq, adaptedRes)
-  if (url.pathname === '/api/auth/register') return authRegisterHandler(adaptedReq, adaptedRes)
-  if (url.pathname === '/api/auth/login') return authLoginHandler(adaptedReq, adaptedRes)
-  if (url.pathname === '/api/auth/logout') return authLogoutHandler(adaptedReq, adaptedRes)
-  if (url.pathname === '/api/auth/me') return authMeHandler(adaptedReq, adaptedRes)
+  if (url.pathname.startsWith('/api/auth/')) {
+    adaptedReq.query.action = decodeURIComponent(url.pathname.replace('/api/auth/', ''))
+    return authActionHandler(adaptedReq, adaptedRes)
+  }
   if (url.pathname === '/api/trips') return tripsHandler(adaptedReq, adaptedRes)
-  if (url.pathname === '/api/bookings') return bookingsIndexHandler(adaptedReq, adaptedRes)
-  if (url.pathname === '/api/bookings/checkout') return checkoutHandler(adaptedReq, adaptedRes)
-  if (url.pathname === '/api/bookings/verify-stripe') return verifyStripeHandler(adaptedReq, adaptedRes)
+  if (url.pathname === '/api/bookings') {
+    adaptedReq.query.action = 'list'
+    return bookingsActionHandler(adaptedReq, adaptedRes)
+  }
+  if (url.pathname.startsWith('/api/bookings/')) {
+    adaptedReq.query.action = decodeURIComponent(url.pathname.replace('/api/bookings/', ''))
+    return bookingsActionHandler(adaptedReq, adaptedRes)
+  }
   if (url.pathname === '/api/geo/detect') return geoDetectHandler(adaptedReq, adaptedRes)
   if (url.pathname === '/api/hidden-gems') return hiddenGemsHandler(adaptedReq, adaptedRes)
   if (url.pathname === '/api/destinations/live') return liveDestinationHandler(adaptedReq, adaptedRes)

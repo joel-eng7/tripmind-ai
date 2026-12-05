@@ -122,7 +122,7 @@ export async function deleteCloudTripApi(tripId: string): Promise<void> {
 
 export async function fetchCloudBookingsApi(): Promise<BookingRecord[]> {
   try {
-    const res = await fetch('/api/bookings', { credentials: 'include' })
+    const res = await fetch('/api/bookings/list', { credentials: 'include' })
     if (!res.ok) return []
     const data = (await res.json()) as { bookings?: BookingRecord[] }
     return Array.isArray(data.bookings) ? data.bookings : []
