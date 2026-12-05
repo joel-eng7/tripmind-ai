@@ -1,11 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Navigation, Phone, Search, ShieldAlert } from 'lucide-react'
 import { SmartMap } from '../components/SmartMap'
 import { useTrip } from '../context/TripContext'
 import { getDestinationDataset } from '../data'
 import { haversineDistanceKm } from '../engine/geo'
 import { buildExternalNavUrl } from '../services/config'
-import type { EssentialCategory } from '../types/trip'
+import { fetchLiveDestinationBundle } from '../services/liveTravelDataService'
+import type { EssentialCategory, EssentialService } from '../types/trip'
 
 const CATEGORIES: Array<{ id: EssentialCategory | 'all'; label: string; emoji: string }> = [
   { id: 'all', label: 'All Services', emoji: '🧭' },
@@ -25,15 +26,45 @@ export function EssentialsPage() {
   const [category, setCategory] = useState<EssentialCategory | 'all'>('all')
   const [query, setQuery] = useState('')
   const [focusedId, setFocusedId] = useState<string | null>(null)
+  const [liveEssentials, setLiveEssentials] = useState<EssentialService[]>([])
 
-  const emergencyItems = dataset.essentials.filter((e) => e.isEmergency)
+  useEffect(() => {
+    let mounted = true
+    fetchLiveDestinationBundle({
+      cityId: currentTrip.city.id,
+      cityName: currentTrip.city.name,
+      countryName: currentTrip.city.countryName,
+      lat: currentTrip.city.latitude,
+      lng: currentTrip.city.longitude,
+    }).then((bundle) => {
+      if (mounted && bundle?.essentials?.length) {
+        setLiveEssentials(bundle.essentials)
+      }
+    })
+    return () => {
+      mounted = false
+    }
+  }, [currentTrip.city.id, currentTrip.city.name, currentTrip.city.countryName, currentTrip.city.latitude, currentTrip.city.longitude])
+
+  const mergedEssentials = useMemo(() => {
+    const combined = [...liveEssentials, ...dataset.essentials]
+    const seen = new Set<string>()
+    return combined.filter((e) => {
+      const k = e.name.toLowerCase()
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+  }, [liveEssentials, dataset.essentials])
+
+  const emergencyItems = mergedEssentials.filter((e) => e.isEmergency)
 
   const filtered = useMemo(() => {
     const hotelAnchor = {
       lat: currentTrip.selectedHotel.latitude,
       lng: currentTrip.selectedHotel.longitude,
     }
-    return dataset.essentials
+    return mergedEssentials
       .filter((e) => (category === 'all' ? true : e.category === category))
       .filter((e) => {
         if (!query.trim()) return true
@@ -49,7 +80,7 @@ export function EssentialsPage() {
         distKm: haversineDistanceKm(hotelAnchor, { lat: e.latitude, lng: e.longitude }),
       }))
       .sort((a, b) => a.distKm - b.distKm)
-  }, [dataset.essentials, category, query, currentTrip.selectedHotel])
+  }, [mergedEssentials, category, query, currentTrip.selectedHotel])
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-6">

@@ -1,13 +1,70 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CheckCircle2, ExternalLink, Hotel, MapPin, Sparkles, Star } from 'lucide-react'
 import { DualPrice } from '../components/DualPrice'
 import { EditorialImage } from '../components/EditorialImage'
 import { useTrip } from '../context/TripContext'
+import { haversineDistanceKm } from '../engine/geo'
 import { buildExternalNavUrl } from '../services/config'
+import { fetchLiveDestinationBundle } from '../services/liveTravelDataService'
+import type { HotelFitResult } from '../types/trip'
 
 export function StayPage() {
   const { currentTrip, selectHotel } = useTrip()
-  const fits = currentTrip.hotelFits
+  const [liveFits, setLiveFits] = useState<HotelFitResult[]>([])
+
+  useEffect(() => {
+    let mounted = true
+    fetchLiveDestinationBundle({
+      cityId: currentTrip.city.id,
+      cityName: currentTrip.city.name,
+      countryName: currentTrip.city.countryName,
+      lat: currentTrip.city.latitude,
+      lng: currentTrip.city.longitude,
+    }).then((bundle) => {
+      if (!mounted || !bundle?.hotels?.length) return
+      const anchorStops = currentTrip.days[0]?.items ?? []
+      const computed: HotelFitResult[] = bundle.hotels.map((hotel) => {
+        const dists =
+          anchorStops.length > 0
+            ? anchorStops.map((s) =>
+                haversineDistanceKm(
+                  { lat: hotel.latitude, lng: hotel.longitude },
+                  { lat: s.latitude, lng: s.longitude },
+                ),
+              )
+            : [
+                haversineDistanceKm(
+                  { lat: hotel.latitude, lng: hotel.longitude },
+                  { lat: currentTrip.city.latitude, lng: currentTrip.city.longitude },
+                ),
+              ]
+        const avgKm = dists.reduce((a, b) => a + b, 0) / dists.length
+        const score = Math.max(55, Math.min(98, Math.round(98 - avgKm * 6)))
+        return {
+          hotel,
+          score,
+          avgDistanceToItineraryKm: Math.round(avgKm * 10) / 10,
+          budgetMatch: hotel.pricePerNightUsd <= 140 ? 'Within Range' : 'Stretch',
+          explanation: `Live OpenStreetMap stay in ${hotel.neighborhood} averaging ${avgKm.toFixed(1)} km from Day 1 itinerary stops.`,
+        }
+      })
+      setLiveFits(computed)
+    })
+    return () => {
+      mounted = false
+    }
+  }, [currentTrip.city.id, currentTrip.city.name, currentTrip.city.countryName, currentTrip.city.latitude, currentTrip.city.longitude, currentTrip.days])
+
+  const fits = [
+    ...currentTrip.hotelFits,
+    ...liveFits.filter(
+      (lf) =>
+        !currentTrip.hotelFits.some(
+          (cf) => cf.hotel.name.toLowerCase() === lf.hotel.name.toLowerCase(),
+        ),
+    ),
+  ]
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-6">
@@ -113,7 +170,9 @@ export function StayPage() {
                         className="font-bold text-[#F4F7FF]"
                         subClassName="text-[10px] font-normal text-[#38D9FF]"
                       />{' '}
-                      <span className="text-[10px] font-normal text-[#94A3B8]">(Demo)</span>
+                      <span className="text-[10px] font-normal text-[#94A3B8]">
+                        ({hotel.source === 'OpenStreetMap' ? 'OSM Live' : 'Est.'})
+                      </span>
                     </span>
                   </div>
 
@@ -133,7 +192,7 @@ export function StayPage() {
               <div className="p-5 pt-0 flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => selectHotel(hotel.id)}
+                  onClick={() => selectHotel(hotel.id, hotel)}
                   disabled={isSelected}
                   className={`flex-1 rounded-full py-2.5 text-xs font-semibold transition ${
                     isSelected

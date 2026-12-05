@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { MapPin, Navigation, Sparkles, Star, Utensils } from 'lucide-react'
 import { DualPrice } from '../components/DualPrice'
 import { EditorialImage } from '../components/EditorialImage'
@@ -6,7 +6,8 @@ import { useTrip } from '../context/TripContext'
 import { getDestinationDataset } from '../data'
 import { haversineDistanceKm } from '../engine/geo'
 import { buildExternalNavUrl } from '../services/config'
-import type { DietaryPreference } from '../types/trip'
+import { fetchLiveDestinationBundle } from '../services/liveTravelDataService'
+import type { DietaryPreference, Restaurant } from '../types/trip'
 
 type FilterKey =
   | 'all'
@@ -37,6 +38,25 @@ export function FoodPage() {
       ? (currentTrip.preferences.dietary as FilterKey)
       : 'all'
   const [filter, setFilter] = useState<FilterKey>(initialDietary)
+  const [liveRestaurants, setLiveRestaurants] = useState<Restaurant[]>([])
+
+  useEffect(() => {
+    let mounted = true
+    fetchLiveDestinationBundle({
+      cityId: currentTrip.city.id,
+      cityName: currentTrip.city.name,
+      countryName: currentTrip.city.countryName,
+      lat: currentTrip.city.latitude,
+      lng: currentTrip.city.longitude,
+    }).then((bundle) => {
+      if (mounted && bundle?.restaurants?.length) {
+        setLiveRestaurants(bundle.restaurants)
+      }
+    })
+    return () => {
+      mounted = false
+    }
+  }, [currentTrip.city.id, currentTrip.city.name, currentTrip.city.countryName, currentTrip.city.latitude, currentTrip.city.longitude])
 
   const anchorItem =
     currentTrip.days[0]?.items.find((i) => i.type === 'attraction') ??
@@ -47,7 +67,16 @@ export function FoodPage() {
       ? { lat: anchorItem.latitude, lng: anchorItem.longitude }
       : { lat: currentTrip.city.latitude, lng: currentTrip.city.longitude }
 
-    return dataset.restaurants
+    const merged = [...liveRestaurants, ...dataset.restaurants]
+    const seen = new Set<string>()
+    const deduped = merged.filter((r) => {
+      const k = r.name.toLowerCase()
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+
+    return deduped
       .map((r) => ({
         restaurant: r,
         distKm: haversineDistanceKm(anchor, { lat: r.latitude, lng: r.longitude }),
@@ -68,7 +97,7 @@ export function FoodPage() {
         return true
       })
       .sort((a, b) => a.distKm - b.distKm)
-  }, [dataset.restaurants, anchorItem, currentTrip.city.latitude, currentTrip.city.longitude, filter])
+  }, [liveRestaurants, dataset.restaurants, anchorItem, currentTrip.city.latitude, currentTrip.city.longitude, filter])
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-6">
@@ -88,8 +117,10 @@ export function FoodPage() {
           <p className="text-xs sm:text-sm text-[#F4F7FF]">
             <strong>Route Alignment:</strong> Your Day 1 route passes{' '}
             <strong>{anchorItem.title}</strong> ({anchorItem.neighborhood}), so dining options
-            below are ordered by proximity. Seeded ratings and prices are labeled{' '}
-            <strong>Demo data</strong>.
+            below are ordered by proximity
+            {liveRestaurants.length > 0
+              ? ` (${liveRestaurants.length} live OpenStreetMap venues loaded alongside curated spots).`
+              : '.'}
           </p>
         </div>
       )}

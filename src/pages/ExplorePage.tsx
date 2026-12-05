@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { ArrowRight, Calendar, Compass, Globe, MapPin, Sparkles } from 'lucide-react'
+import { ArrowRight, Calendar, Compass, Globe, Loader2, MapPin, Search, Sparkles } from 'lucide-react'
 import { EditorialImage } from '../components/EditorialImage'
 import { Globe3D } from '../components/Globe3D'
 import { AnimatedRouteGraph } from '../components/motion/FramerGraphMotion'
@@ -12,6 +12,10 @@ import {
 } from '../components/motion/LenisEffects'
 import { useTrip } from '../context/TripContext'
 import { CITIES, CITY_BY_ID, COUNTRIES, COUNTRY_BY_ID } from '../data/countries'
+import {
+  searchWorldwideCities,
+  type WorldSearchCityResult,
+} from '../services/liveTravelDataService'
 import type { City } from '../types/trip'
 
 const LENIS_ARCHITECTURE_CARDS = [
@@ -48,8 +52,23 @@ export function ExplorePage() {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [selectedCountryId, setSelectedCountryId] = useState<string>('italy')
   const [selectedCityId, setSelectedCityId] = useState<string>('rome')
+  const [worldQuery, setWorldQuery] = useState('')
+  const [worldResults, setWorldResults] = useState<WorldSearchCityResult[]>([])
+  const [searchingWorld, setSearchingWorld] = useState(false)
 
   useLenisChoreography(rootRef, [selectedCountryId])
+
+  async function handleWorldSearch(e: React.FormEvent) {
+    e.preventDefault()
+    if (!worldQuery.trim() || searchingWorld) return
+    setSearchingWorld(true)
+    try {
+      const hits = await searchWorldwideCities(worldQuery)
+      setWorldResults(hits)
+    } finally {
+      setSearchingWorld(false)
+    }
+  }
 
   const country = COUNTRY_BY_ID[selectedCountryId] ?? COUNTRIES[0]
   const countryCities = country.cityIds.map((id) => CITY_BY_ID[id]).filter(Boolean)
@@ -98,6 +117,65 @@ export function ExplorePage() {
           <Sparkles className="h-4 w-4" />
           Plan Trip to {selectedCity.name}
         </Link>
+      </div>
+
+      {/* Live Worldwide City Search Bar (Open-Meteo Geocoding + OSM) */}
+      <div className="relative z-20 rounded-2xl border border-[#38D9FF]/25 bg-[#09142B]/85 p-4 space-y-3">
+        <form onSubmit={handleWorldSearch} className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={worldQuery}
+              onChange={(e) => setWorldQuery(e.target.value)}
+              placeholder="Search ANY city worldwide (e.g., Reykjavik, Zurich, Bali, Seoul, Lisbon)…"
+              className="w-full rounded-xl border border-white/15 bg-[#050B18] pl-10 pr-4 py-2.5 text-xs text-white placeholder-[#64748B] focus:border-[#38D9FF] focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={searchingWorld || worldQuery.trim().length < 2}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#38D9FF] px-5 py-2.5 text-xs font-bold text-[#050B18] hover:brightness-110 disabled:opacity-50 shrink-0"
+          >
+            {searchingWorld ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Searching World…
+              </>
+            ) : (
+              <>
+                <Globe className="h-3.5 w-3.5" /> Search Live Cities
+              </>
+            )}
+          </button>
+        </form>
+
+        {worldResults.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+            {worldResults.map((hit) => (
+              <div
+                key={hit.id}
+                className="rounded-xl border border-white/12 bg-[#050B18] p-3 flex flex-col justify-between gap-2 text-xs"
+              >
+                <div>
+                  <p className="font-bold text-white">{hit.name}</p>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    {hit.admin1 ? `${hit.admin1}, ` : ''}
+                    {hit.country}
+                  </p>
+                  <p className="text-[10px] font-mono text-[#38D9FF] mt-0.5">
+                    {hit.latitude.toFixed(2)}, {hit.longitude.toFixed(2)}
+                  </p>
+                </div>
+                <Link
+                  to={`/destination/${encodeURIComponent(hit.name)}?city=${encodeURIComponent(hit.name)}&country=${encodeURIComponent(hit.country)}&lat=${hit.latitude}&lng=${hit.longitude}`}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#ff98a2]/15 border border-[#ff98a2]/40 px-2.5 py-1.5 text-[11px] font-bold text-[#ff98a2] hover:bg-[#ff98a2] hover:text-[#050B18] transition"
+                >
+                  Open Live Guide <ArrowRight className="h-3 w-3" />
+                </Link>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Country Selector Pills */}

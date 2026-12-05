@@ -7,6 +7,7 @@ import checkoutHandler from '../api/bookings/checkout.js'
 import geoDetectHandler from '../api/geo/detect.js'
 import hiddenGemsHandler from '../api/hidden-gems.js'
 import offlineSyncHandler from '../api/offline/sync.js'
+import liveDestinationHandler from '../api/destinations/live.js'
 
 const PORT = Number(process.env.PORT) || 8787
 
@@ -64,6 +65,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/hidden-gems') {
     return hiddenGemsHandler(adaptedReq, adaptedRes)
+  }
+  if (url.pathname === '/api/destinations/live') {
+    return liveDestinationHandler(adaptedReq, adaptedRes)
   }
   if (url.pathname === '/api/offline/sync') {
     return offlineSyncHandler(adaptedReq, adaptedRes)

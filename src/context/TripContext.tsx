@@ -136,7 +136,7 @@ interface TripContextValue {
   removeItem: (dayNumber: number, itemId: string) => void
   moveItem: (dayNumber: number, itemId: string, dir: 'up' | 'down') => void
   replaceItem: (dayNumber: number, itemId: string) => void
-  selectHotel: (hotelId: string) => void
+  selectHotel: (hotelId: string, liveHotel?: Hotel) => void
   saveCurrentTrip: () => void
   resetDemoTrip: () => void
   // Hidden Gems Discovery
@@ -733,9 +733,9 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
     setCurrentTrip((prev) => replaceItineraryItem(prev, dayNumber, itemId))
   }
 
-  function selectHotel(hotelId: string) {
+  function selectHotel(hotelId: string, liveHotel?: Hotel) {
     setCurrentTrip((prev) => {
-      const updated = switchSelectedHotel(prev, hotelId)
+      const updated = switchSelectedHotel(prev, hotelId, liveHotel)
       setMessages((msgs) => [
         ...msgs,
         {

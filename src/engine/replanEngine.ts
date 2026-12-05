@@ -1211,13 +1211,23 @@ export function replaceItineraryItem(
   }
 }
 
-export function switchSelectedHotel(itinerary: Itinerary, hotelId: string): Itinerary {
+export function switchSelectedHotel(
+  itinerary: Itinerary,
+  hotelId: string,
+  liveHotel?: import('../types/trip').Hotel,
+): Itinerary {
   const nextPrefs: TravelerPreferences = {
     ...itinerary.preferences,
     selectedHotelId: hotelId,
   }
-  return buildOptimizedItinerary(nextPrefs, undefined, {
+  const baseDs = getDestinationDataset(itinerary.city.id)
+  const customDs =
+    liveHotel && !baseDs.hotels.some((h) => h.id === hotelId)
+      ? { ...baseDs, hotels: [liveHotel, ...baseDs.hotels] }
+      : undefined
+
+  return buildOptimizedItinerary(nextPrefs, customDs, {
     mode: itinerary.mode,
-    lastReplanPrompt: `Switched Stay to hotel ${hotelId}`,
+    lastReplanPrompt: `Switched Stay to ${liveHotel?.name ?? hotelId}`,
   })
 }
