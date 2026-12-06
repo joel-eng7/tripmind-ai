@@ -1,8 +1,9 @@
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { Globe, Lock } from 'lucide-react'
 import { Layout } from './components/Layout'
-import { TripProvider } from './context/TripContext'
+import { TripProvider, useTrip } from './context/TripContext'
 import { LandingPage } from './pages/LandingPage'
 
 const ExplorePage = lazy(() =>
@@ -66,6 +67,72 @@ function RouteFallback() {
   )
 }
 
+function RequireSignIn({ children }: { children: React.ReactNode }) {
+  const { user, authLoading, requestAuthAccess } = useTrip()
+  const location = useLocation()
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      requestAuthAccess(
+        'Sign in or create a free account to search destinations, explore cities, plan itineraries, or book travel.',
+        { path: `${location.pathname}${location.search}`, state: location.state },
+      )
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, user, location.pathname, location.search])
+
+  if (authLoading) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-20 text-center text-sm font-medium text-[#38D9FF] animate-pulse">
+        Checking your TripMind AI session…
+      </div>
+    )
+  }
+
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-14 sm:px-6">
+        <div className="space-glass rounded-2xl p-6 sm:p-8 text-center space-y-4">
+          <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#ff98a2]/15 text-[#ff98a2]">
+            <Lock className="h-6 w-6" />
+          </span>
+          <h1 className="font-panchang text-xl sm:text-2xl font-bold uppercase text-white">
+            Sign In Required to Search &amp; Explore
+          </h1>
+          <p className="text-xs sm:text-sm text-[#CBD5E1] leading-relaxed">
+            Anyone can explore our 3D Earth Globe first. To search worldwide cities, unlock AI
+            itineraries, discover Hidden Gems, use Offline Mode, or manage bookings, please sign in
+            or create a free account.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() =>
+                requestAuthAccess(
+                  'Sign in or create a free account to continue.',
+                  { path: `${location.pathname}${location.search}`, state: location.state },
+                )
+              }
+              className="rounded-full bg-[#ff98a2] px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-black hover:brightness-105 transition"
+            >
+              Sign In / Create Account
+            </button>
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#38D9FF]/40 bg-[#38D9FF]/12 px-5 py-2.5 text-xs font-semibold text-[#38D9FF] hover:bg-[#38D9FF] hover:text-black transition"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Back to 3D Globe
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return <>{children}</>
+}
+
 function AnimatedRoutes() {
   const location = useLocation()
   return (
@@ -80,20 +147,20 @@ function AnimatedRoutes() {
         <Suspense fallback={<RouteFallback />}>
           <Routes location={location}>
             <Route path="/" element={<LandingPage />} />
-            <Route path="/explore" element={<ExplorePage />} />
-            <Route path="/discover/:countryId" element={<CountryDiscoveryPage />} />
-            <Route path="/destination/:city" element={<DestinationOverviewPage />} />
-            <Route path="/plan" element={<PlanTripPage />} />
-            <Route path="/itinerary/:id" element={<ItineraryPage />} />
-            <Route path="/booking" element={<BookingCenterPage />} />
-            <Route path="/hidden-gems" element={<HiddenGemsPage />} />
-            <Route path="/offline" element={<OfflineTravelPage />} />
-            <Route path="/stay" element={<StayPage />} />
-            <Route path="/food" element={<FoodPage />} />
-            <Route path="/transport" element={<TransportPage />} />
-            <Route path="/essentials" element={<EssentialsPage />} />
-            <Route path="/culture" element={<CulturePage />} />
-            <Route path="/trip/:id" element={<TripSummaryPage />} />
+            <Route path="/explore" element={<RequireSignIn><ExplorePage /></RequireSignIn>} />
+            <Route path="/discover/:countryId" element={<RequireSignIn><CountryDiscoveryPage /></RequireSignIn>} />
+            <Route path="/destination/:city" element={<RequireSignIn><DestinationOverviewPage /></RequireSignIn>} />
+            <Route path="/plan" element={<RequireSignIn><PlanTripPage /></RequireSignIn>} />
+            <Route path="/itinerary/:id" element={<RequireSignIn><ItineraryPage /></RequireSignIn>} />
+            <Route path="/booking" element={<RequireSignIn><BookingCenterPage /></RequireSignIn>} />
+            <Route path="/hidden-gems" element={<RequireSignIn><HiddenGemsPage /></RequireSignIn>} />
+            <Route path="/offline" element={<RequireSignIn><OfflineTravelPage /></RequireSignIn>} />
+            <Route path="/stay" element={<RequireSignIn><StayPage /></RequireSignIn>} />
+            <Route path="/food" element={<RequireSignIn><FoodPage /></RequireSignIn>} />
+            <Route path="/transport" element={<RequireSignIn><TransportPage /></RequireSignIn>} />
+            <Route path="/essentials" element={<RequireSignIn><EssentialsPage /></RequireSignIn>} />
+            <Route path="/culture" element={<RequireSignIn><CulturePage /></RequireSignIn>} />
+            <Route path="/trip/:id" element={<RequireSignIn><TripSummaryPage /></RequireSignIn>} />
             <Route path="/legal/:doc" element={<LegalPoliciesPage />} />
             <Route path="/support" element={<LegalPoliciesPage />} />
             <Route path="/admin" element={<AdminDashboardPage />} />

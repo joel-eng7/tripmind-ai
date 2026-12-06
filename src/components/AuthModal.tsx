@@ -22,6 +22,8 @@ export function AuthModal() {
     user,
     authModalOpen,
     setAuthModalOpen,
+    authPromptReason,
+    consumePendingRedirect,
     loginAccount,
     registerAccount,
     logoutAccount,
@@ -53,6 +55,11 @@ export function AuthModal() {
         await registerAccount(name.trim(), email.trim(), password)
       }
       setPassword('')
+      const redirect = consumePendingRedirect()
+      setAuthModalOpen(false)
+      if (redirect?.path) {
+        navigate(redirect.path, { state: redirect.state })
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.')
     } finally {
@@ -239,6 +246,12 @@ export function AuthModal() {
               </div>
             ) : (
               <div className="space-y-4">
+                {authPromptReason && (
+                  <div className="rounded-xl border border-[#38D9FF]/35 bg-[#38D9FF]/10 px-3.5 py-2.5 text-xs text-[#E2E8F0]">
+                    <p className="font-semibold text-[#38D9FF]">Account Required</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed">{authPromptReason}</p>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-black/50 p-1">
                   <button
                     type="button"

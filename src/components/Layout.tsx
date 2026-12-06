@@ -64,7 +64,23 @@ export function Layout({ children }: { children: React.ReactNode }) {
     pendingSyncCount,
     user,
     setAuthModalOpen,
+    requestAuthAccess,
   } = useTrip()
+
+  function guardNavClick(
+    e: React.MouseEvent,
+    to: string,
+    closeMenus?: () => void,
+  ) {
+    closeMenus?.()
+    if (!user && to !== '/') {
+      e.preventDefault()
+      requestAuthAccess(
+        'Sign in or create a free account to search destinations, explore hidden gems, plan trips, and book travel.',
+        { path: to },
+      )
+    }
+  }
   const homeCurrency = getCurrencyByCode(homeCurrencyCode)
   const localCurrency = getCurrencyByCode(activeLocalCurrencyCode)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -135,6 +151,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   >
                     <NavLink
                       to={item.to}
+                      onClick={(e) => guardNavClick(e, item.to, () => setMoreOpen(false))}
                       className={`relative inline-flex items-center gap-1 py-1.5 text-xs font-medium transition ${
                         active ? 'text-[#ff98a2]' : 'text-[#94A3B8] hover:text-white'
                       }`}
@@ -154,7 +171,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                         <div className="rounded-xl border border-white/15 bg-[#09142B]/95 backdrop-blur-xl p-2 shadow-2xl space-y-1">
                           <Link
                             to="/discover/japan"
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, '/discover/japan', () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <MapPin className="h-4 w-4 text-[#38D9FF]" />
@@ -162,7 +179,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           </Link>
                           <Link
                             to="/explore"
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, '/explore', () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <Compass className="h-4 w-4 text-[#38D9FF]" />
@@ -170,7 +187,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           </Link>
                           <Link
                             to="/hidden-gems"
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, '/hidden-gems', () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <Sparkles className="h-4 w-4 text-[#ff98a2]" />
@@ -178,7 +195,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           </Link>
                           <Link
                             to="/stay"
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, '/stay', () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <Hotel className="h-4 w-4 text-[#38D9FF]" />
@@ -186,7 +203,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           </Link>
                           <Link
                             to="/food"
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, '/food', () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <Utensils className="h-4 w-4 text-[#38D9FF]" />
@@ -194,7 +211,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           </Link>
                           <Link
                             to="/transport"
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, '/transport', () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <Train className="h-4 w-4 text-[#38D9FF]" />
@@ -202,7 +219,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           </Link>
                           <Link
                             to="/essentials"
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, '/essentials', () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <ShieldAlert className="h-4 w-4 text-rose-400" />
@@ -210,7 +227,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           </Link>
                           <Link
                             to={`/trip/${currentTrip.id}`}
-                            onClick={() => setMoreOpen(false)}
+                            onClick={(e) => guardNavClick(e, `/trip/${currentTrip.id}`, () => setMoreOpen(false))}
                             className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#F4F7FF] hover:bg-white/5"
                           >
                             <Route className="h-4 w-4 text-[#9270FF]" />
@@ -227,6 +244,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <NavLink
                   key={item.label}
                   to={item.to}
+                  onClick={(e) => guardNavClick(e, item.to)}
                   className={`relative py-1.5 text-xs font-medium transition ${
                     active ? 'text-[#ff98a2]' : 'text-[#94A3B8] hover:text-white'
                   }`}
@@ -500,7 +518,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
             <button
               type="button"
-              onClick={() => setAssistantOpen(true)}
+              onClick={() => {
+                if (!user) {
+                  requestAuthAccess('Sign in or create a free account to ask TripMind AI Assistant.')
+                  return
+                }
+                setAssistantOpen(true)
+              }}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#9270FF]/40 bg-[#9270FF]/15 px-3 py-1.5 font-ui text-xs font-semibold text-[#E9E4FF] hover:bg-[#9270FF]/25 transition"
             >
               <Sparkles className="h-3.5 w-3.5 text-[#38D9FF]" />
@@ -553,7 +577,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   >
                     <NavLink
                       to={item.to}
-                      onClick={() => setMobileMenuOpen(false)}
+                      onClick={(e) => guardNavClick(e, item.to, () => setMobileMenuOpen(false))}
                       className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#0D1A35]/90 px-3 py-2 text-xs font-medium text-[#F4F7FF] active:scale-95 transition"
                     >
                       <Icon className="h-4 w-4 text-[#38D9FF]" />
@@ -683,6 +707,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <NavLink
               key={item.label}
               to={item.to}
+              onClick={(e) => guardNavClick(e, item.to)}
               className={({ isActive }) =>
                 `relative flex flex-col items-center gap-0.5 px-2.5 py-1 text-[10px] font-medium active:scale-95 transition ${
                   isActive ? 'text-[#ff98a2]' : 'text-[#94A3B8]'

@@ -141,6 +141,10 @@ interface TripContextValue {
   authLoading: boolean
   authModalOpen: boolean
   setAuthModalOpen: (open: boolean) => void
+  authPromptReason: string | null
+  pendingRedirect: { path: string; state?: unknown } | null
+  requestAuthAccess: (reason: string, redirect?: { path: string; state?: unknown }) => void
+  consumePendingRedirect: () => { path: string; state?: unknown } | null
   cloudTrips: Itinerary[]
   cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error'
   cloudLastSyncedAt: string | null
@@ -356,7 +360,29 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [authLoading, setAuthLoading] = useState<boolean>(true)
-  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false)
+  const [authModalOpen, setAuthModalOpenState] = useState<boolean>(false)
+  const [authPromptReason, setAuthPromptReason] = useState<string | null>(null)
+  const [pendingRedirect, setPendingRedirect] = useState<{ path: string; state?: unknown } | null>(null)
+
+  function setAuthModalOpen(open: boolean) {
+    setAuthModalOpenState(open)
+    if (!open) {
+      setAuthPromptReason(null)
+    }
+  }
+
+  function requestAuthAccess(reason: string, redirect?: { path: string; state?: unknown }) {
+    setAuthPromptReason(reason)
+    setPendingRedirect(redirect ?? null)
+    setAuthModalOpenState(true)
+  }
+
+  function consumePendingRedirect() {
+    const target = pendingRedirect
+    setPendingRedirect(null)
+    setAuthPromptReason(null)
+    return target
+  }
   const [cloudTrips, setCloudTrips] = useState<Itinerary[]>([])
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
   const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string | null>(null)
@@ -1318,6 +1344,10 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
         authLoading,
         authModalOpen,
         setAuthModalOpen,
+        authPromptReason,
+        pendingRedirect,
+        requestAuthAccess,
+        consumePendingRedirect,
         cloudTrips,
         cloudSyncStatus,
         cloudLastSyncedAt,

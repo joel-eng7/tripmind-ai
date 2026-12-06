@@ -7,6 +7,7 @@ import {
   CloudSun,
   Compass,
   LocateFixed,
+  Lock,
   Sparkles,
   Star,
 } from 'lucide-react'
@@ -26,7 +27,7 @@ import type { City } from '../types/trip'
 
 export function LandingPage() {
   const navigate = useNavigate()
-  const { homeLocation, homeStatus, detectHomeLocation, setActiveCityId } = useTrip()
+  const { homeLocation, homeStatus, detectHomeLocation, setActiveCityId, user, requestAuthAccess } = useTrip()
 
   const [countriesGeo, setCountriesGeo] = useState<CountryGeoFeature[]>([])
   const [focusedCountry, setFocusedCountry] = useState<CountryGeoFeature | null>(null)
@@ -287,22 +288,29 @@ export function LandingPage() {
 
                     <button
                       type="button"
-                      onClick={() =>
-                        navigate(`/discover/${encodeURIComponent(activeProfile.id)}`, {
-                          state: {
-                            countryName: activeProfile.name,
-                            iso: activeProfile.code,
-                            centroid: {
-                              lat: activeProfile.latitude,
-                              lng: activeProfile.longitude,
-                            },
+                      onClick={() => {
+                        const targetPath = `/discover/${encodeURIComponent(activeProfile.id)}`
+                        const targetState = {
+                          countryName: activeProfile.name,
+                          iso: activeProfile.code,
+                          centroid: {
+                            lat: activeProfile.latitude,
+                            lng: activeProfile.longitude,
                           },
-                        })
-                      }
+                        }
+                        if (!user) {
+                          requestAuthAccess(
+                            `Sign in or create a free account to search & explore cities in ${activeProfile.name}.`,
+                            { path: targetPath, state: targetState },
+                          )
+                          return
+                        }
+                        navigate(targetPath, { state: targetState })
+                      }}
                       className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#38D9FF] to-[#3478FF] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#02050d] shadow-lg hover:brightness-110 transition"
                     >
-                      <Compass className="h-4 w-4" />
-                      EXPLORE CITIES
+                      {user ? <Compass className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                      {user ? 'EXPLORE CITIES' : 'SIGN IN TO EXPLORE CITIES'}
                       <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
