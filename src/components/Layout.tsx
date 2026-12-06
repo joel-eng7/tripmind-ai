@@ -619,7 +619,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </main>
 
       {location.pathname !== '/' && (
-        <footer className="border-t border-[#ff4d8d]/18 bg-gradient-to-r from-[#0d0207] via-[#040002] to-[#0d0207] py-8 px-4 text-xs text-[#b0b0b0]">
+        <footer className="relative z-10 border-t border-[#ff4d8d]/18 bg-gradient-to-r from-[#0d0207] via-[#040002] to-[#0d0207] py-8 px-4 text-xs text-[#b0b0b0]">
           <div className="mx-auto max-w-7xl flex flex-col sm:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2.5">
               <img

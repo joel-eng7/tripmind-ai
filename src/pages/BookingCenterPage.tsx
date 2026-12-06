@@ -498,35 +498,47 @@ export function BookingCenterPage() {
         </div>
       )}
 
-      {/* Leaving TripMind — Official Supplier Direct Handoff Panel */}
+      {/* Leaving TripMind — Official Supplier Direct Handoff Modal */}
       {redirectNotice && (
-        <div className="rounded-2xl border border-[#38D9FF]/45 bg-[#061829]/90 p-4 text-xs space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+          onClick={() => setRedirectNotice(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-[#38D9FF]/45 bg-[#061829]/95 p-6 shadow-2xl text-xs space-y-4"
+          >
+            <div className="space-y-1.5">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#38D9FF]">
-                STAGE B • LEAVING TRIPMIND FOR AUTHORISED SUPPLIER CHECKOUT (REFERRAL: {redirectNotice.referralToken})
+                STAGE B • LEAVING TRIPMIND (REFERRAL TOKEN: {redirectNotice.referralToken})
               </p>
-              <p className="font-bold text-white text-sm mt-0.5">
+              <h3 className="font-panchang text-lg font-bold text-white uppercase">
                 Proceed to {redirectNotice.supplierName}
+              </h3>
+              <p className="text-[#CBD5E1] text-xs leading-relaxed">
+                {redirectNotice.disclosure}
               </p>
-              <p className="text-[#CBD5E1] text-[11px] mt-0.5">{redirectNotice.disclosure}</p>
+              <p className="text-[11px] text-[#94A3B8]">
+                Once booked on {redirectNotice.supplierName}, return to your Travel Wallet to save
+                your external PNR/confirmation number.
+              </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setRedirectNotice(null)}
+                className="rounded-full border border-white/15 px-4 py-2 text-xs text-[#94A3B8] hover:text-white"
+              >
+                Cancel
+              </button>
               <a
                 href={redirectNotice.targetUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#38D9FF] px-4 py-2 text-xs font-bold text-[#050B18] hover:brightness-105"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#38D9FF] px-5 py-2 text-xs font-bold text-[#050B18] hover:brightness-105"
               >
                 Open Supplier Site <ExternalLink className="h-3.5 w-3.5" />
               </a>
-              <button
-                type="button"
-                onClick={() => setRedirectNotice(null)}
-                className="rounded-full border border-white/15 px-3 py-2 text-[11px] text-[#94A3B8] hover:text-white"
-              >
-                Close
-              </button>
             </div>
           </div>
         </div>
