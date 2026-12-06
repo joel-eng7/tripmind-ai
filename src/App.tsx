@@ -51,6 +51,12 @@ const HiddenGemsPage = lazy(() =>
 const OfflineTravelPage = lazy(() =>
   import('./pages/OfflineTravelPage').then((m) => ({ default: m.OfflineTravelPage })),
 )
+const LegalPoliciesPage = lazy(() =>
+  import('./pages/LegalPoliciesPage').then((m) => ({ default: m.LegalPoliciesPage })),
+)
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
+)
 
 function RouteFallback() {
   return (
@@ -88,6 +94,9 @@ function AnimatedRoutes() {
             <Route path="/essentials" element={<EssentialsPage />} />
             <Route path="/culture" element={<CulturePage />} />
             <Route path="/trip/:id" element={<TripSummaryPage />} />
+            <Route path="/legal/:doc" element={<LegalPoliciesPage />} />
+            <Route path="/support" element={<LegalPoliciesPage />} />
+            <Route path="/admin" element={<AdminDashboardPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>

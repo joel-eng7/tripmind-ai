@@ -22,7 +22,7 @@ export function getSql() {
 }
 
 /**
- * Ensures required relational tables exist idempotently.
+ * Ensures relational tables and forward-compatible columns exist idempotently.
  */
 export async function ensureSchema() {
   if (!hasDatabaseConfigured()) return false
@@ -36,12 +36,15 @@ export async function ensureSchema() {
         name TEXT NOT NULL,
         email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'customer',
         home_city TEXT,
         home_country TEXT,
         home_currency TEXT DEFAULT 'USD',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'customer'`
+
     await sql`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
@@ -87,6 +90,116 @@ export async function ensureSchema() {
         payment_mode TEXT NOT NULL,
         record_json JSONB NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`
+      CREATE TABLE IF NOT EXISTS orders (
+        id TEXT PRIMARY KEY,
+        order_ref TEXT NOT NULL UNIQUE,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        trip_id TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        subtotal_cents INTEGER NOT NULL DEFAULT 0,
+        fee_cents INTEGER NOT NULL DEFAULT 0,
+        discount_cents INTEGER NOT NULL DEFAULT 0,
+        total_cents INTEGER NOT NULL DEFAULT 0,
+        fx_rate NUMERIC(14, 6) NOT NULL DEFAULT 1,
+        fx_source TEXT NOT NULL DEFAULT 'USD Base',
+        pricing_snapshot JSONB NOT NULL,
+        payment_status TEXT NOT NULL DEFAULT 'pending',
+        supplier_status TEXT NOT NULL DEFAULT 'awaiting_supplier_activation',
+        gateway TEXT NOT NULL,
+        traveler_name TEXT NOT NULL,
+        traveler_email TEXT NOT NULL,
+        traveler_phone TEXT,
+        cancellation_policy TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`
+      CREATE TABLE IF NOT EXISTS payments (
+        id TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        gateway TEXT NOT NULL,
+        gateway_order_id TEXT UNIQUE,
+        gateway_payment_id TEXT,
+        payment_intent_id TEXT,
+        amount_cents INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        status TEXT NOT NULL,
+        signature_verified BOOLEAN NOT NULL DEFAULT false,
+        raw_status TEXT,
+        paid_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`
+      CREATE TABLE IF NOT EXISTS payment_events (
+        event_id TEXT PRIMARY KEY,
+        gateway TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        order_id TEXT,
+        payload JSONB NOT NULL,
+        processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`
+      CREATE TABLE IF NOT EXISTS supplier_bookings (
+        id TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        category TEXT NOT NULL,
+        item_title TEXT NOT NULL,
+        supplier_name TEXT NOT NULL,
+        supplier_status TEXT NOT NULL DEFAULT 'awaiting_supplier_activation',
+        supplier_ref TEXT,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`
+      CREATE TABLE IF NOT EXISTS refunds (
+        id TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        payment_id TEXT REFERENCES payments(id) ON DELETE SET NULL,
+        gateway TEXT NOT NULL,
+        gateway_refund_id TEXT UNIQUE,
+        amount_cents INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        actor_user_id TEXT,
+        actor_email TEXT,
+        action TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id TEXT,
+        ip_address TEXT,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`
+      CREATE TABLE IF NOT EXISTS support_tickets (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        order_ref TEXT,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        category TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        admin_notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `
     return true

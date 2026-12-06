@@ -1,6 +1,12 @@
-function sanitizeText(input, maxLen = 600) {
-  if (typeof input !== 'string') return ''
-  return input.replace(/[<>]/g, '').trim().slice(0, maxLen)
+import { sanitizeText } from '../_lib/auth.js'
+import { applySecurityHeaders, checkRateLimit, getClientIp, verifySameOrigin } from '../_lib/security.js'
+
+function resolveAction(req) {
+  if (typeof req.query?.action === 'string' && req.query.action) {
+    return sanitizeText(req.query.action, 40)
+  }
+  const pathPart = (req.url || '').split('?')[0]
+  return sanitizeText(pathPart.split('/').filter(Boolean).pop() || '', 40)
 }
 
 function extractPlaceCandidate(prompt, lookupTopic) {
@@ -36,7 +42,6 @@ async function fetchJsonWithTimeout(url, timeoutMs = 2400) {
 async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCurrency }) {
   const candidate = extractPlaceCandidate(prompt, lookupTopic)
   if (!candidate || candidate.length < 2) return null
-
   const normalizedCandidate = candidate.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 
   const [geoData, wikiDirect, wikiSearch] = await Promise.all([
@@ -58,7 +63,6 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
     )
   }
 
-  // Pick the most prominent geographic match (preferring match mentioned in Wikipedia summary, then highest population)
   const results = Array.isArray(geoData?.results) ? geoData.results : []
   const extractLower = (wikiData?.extract || wikiData?.description || '').toLowerCase()
   const scored = [...results].sort((a, b) => {
@@ -94,7 +98,9 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
   if (!place && !summaryExtract) return null
 
   const lines = []
-  const headerName = place ? `${place.name}, ${place.country || ''}`.replace(/,\s*$/, '') : wikiData?.title || candidate
+  const headerName = place
+    ? `${place.name}, ${place.country || ''}`.replace(/,\s*$/, '')
+    : wikiData?.title || candidate
   lines.push(`🌍 ${headerName}${wikiData?.description ? ` — ${wikiData.description}` : ''}`)
 
   if (summaryExtract) {
@@ -103,7 +109,7 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
 
   if (weatherData?.current && typeof weatherData.current.temperature_2m === 'number') {
     lines.push(
-      `\n• Live Current Weather: ${Math.round(weatherData.current.temperature_2m)}°C (Open-Meteo real-time reading)`,
+      `\n• Verified Live Weather (Open-Meteo): ${Math.round(weatherData.current.temperature_2m)}°C`,
     )
   }
 
@@ -114,7 +120,7 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
     : []
   const uniqueSpots = Array.from(new Set(osmFeatures)).slice(0, 4)
   if (uniqueSpots.length > 0) {
-    lines.push(`• Live OpenStreetMap Highlights Nearby: ${uniqueSpots.join(' • ')}`)
+    lines.push(`• Verified Places Nearby (OpenStreetMap): ${uniqueSpots.join(' • ')}`)
   }
 
   if (countryData) {
@@ -125,24 +131,8 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
     const langs = Object.values(countryData.languages || {}).slice(0, 3).join(', ')
     if (curText || langs) {
       lines.push(
-        `• Local Essentials: ${curText ? `Currency ${curText}` : ''}${curText && langs ? ' • ' : ''}${langs ? `Languages: ${langs}` : ''}${countryData.capital?.[0] ? ` • Capital: ${countryData.capital[0]}` : ''}`,
+        `• Verified Local Essentials: ${curText ? `Currency ${curText}` : ''}${curText && langs ? ' • ' : ''}${langs ? `Languages: ${langs}` : ''}${countryData.capital?.[0] ? ` • Capital: ${countryData.capital[0]}` : ''}`,
       )
-    }
-  } else if (place?.country) {
-    const basicCur = {
-      Indonesia: 'Indonesian Rupiah (IDR Rp)',
-      Japan: 'Japanese Yen (JPY ¥)',
-      Italy: 'Euro (EUR €)',
-      France: 'Euro (EUR €)',
-      Thailand: 'Thai Baht (THB ฿)',
-      Switzerland: 'Swiss Franc (CHF Fr)',
-      'United Kingdom': 'British Pound (GBP £)',
-      'United Arab Emirates': 'UAE Dirham (AED)',
-      India: 'Indian Rupee (INR ₹)',
-      Singapore: 'Singapore Dollar (SGD S$)',
-    }[place.country]
-    if (basicCur) {
-      lines.push(`• Local Essentials: Currency ${basicCur}`)
     }
   }
 
@@ -150,31 +140,32 @@ async function synthesizeLiveWorldKnowledge({ prompt, lookupTopic, route, homeCu
   if (/\b(plan|itinerary|trip|schedule)\b/i.test(prompt)) {
     const d = Math.max(2, Math.min(7, Number(dayMatch?.[1]) || 4))
     lines.push(
-      `\nSuggested ${d}-Day Rhythm for ${place?.name || candidate}:\n` +
+      `\nAI Suggested ${d}-Day Rhythm for ${place?.name || candidate}:\n` +
         `• Day 1: Arrival, neighborhood orientation walk & local signature dinner\n` +
         `• Day 2: Core historic/cultural landmarks in morning + scenic viewpoint at sunset\n` +
-        `• Day ${Math.min(d, 3)}–${d}: Culinary markets, nature/day excursion & relaxed departure buffer`,
+        `• Day ${Math.min(d, 3)}–${d}: Culinary markets, nature excursion & relaxed departure buffer`,
     )
   }
 
   lines.push(
-    `\n(Your active route remains ${route || 'unchanged'}${homeCurrency ? ` • Prices converted to ${homeCurrency} inside TripMind` : ''}.)`,
+    `\n(Grounded via Open-Meteo + OpenStreetMap + Wikipedia. Live airline/hotel supplier confirmation requires explicit checkout; your active route remains ${route || 'unchanged'}${homeCurrency ? ` • Display FX in ${homeCurrency}` : ''}.)`,
   )
   return lines.join('\n')
 }
 
-async function tryLlmResponse({
-  prompt,
-  city,
-  route,
-  selectedHotel,
-  daysCount,
-  changesSummary,
-  localAnswer,
-  history,
-  homeCurrency,
-  localCurrency,
-}) {
+async function tryLlmResponse(params) {
+  const {
+    prompt,
+    city,
+    route,
+    selectedHotel,
+    daysCount,
+    changesSummary,
+    localAnswer,
+    history,
+    homeCurrency,
+    localCurrency,
+  } = params
   const gatewayKey = process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN
   const openaiKey = process.env.OPENAI_API_KEY
   const geminiKey = process.env.GEMINI_API_KEY
@@ -188,10 +179,10 @@ async function tryLlmResponse({
     : []
 
   const systemPrompt = isReplan
-    ? `You are TripMind AI, an expert spatial travel companion. The user's itinerary was just updated (${changesSummary.join('; ')}). Confirm the updates clearly and add 1 practical concierge tip.`
-    : `You are TripMind AI, an intelligent, concise world travel concierge.
+    ? `You are TripMind AI, a grounded travel concierge. The user's itinerary was just updated (${changesSummary.join('; ')}). Confirm changes clearly and distinguish verified trip facts from estimates. Never claim a flight/hotel booking is confirmed unless backed by a supplier booking.`
+    : `You are TripMind AI, a grounded travel concierge.
 Active Trip: ${route || city} (${daysCount} days), Base Stay: ${selectedHotel || 'Selected stay'}, Home Currency: ${homeCurrency || 'USD'}, Destination Currency: ${localCurrency || 'USD'}.
-Use the grounded facts when answering about the user's trip (${localAnswer ? localAnswer.slice(0, 500) : 'none'}). If the user asks about ANY city/country worldwide outside their active trip (e.g., Tokyo, Bali, Switzerland, visas, packing, comparisons), answer directly, accurately, and concisely with structured bullets. Never claim you edited their itinerary unless changesSummary has updates.`
+Use grounded facts when answering (${localAnswer ? localAnswer.slice(0, 500) : 'none'}). Explicitly distinguish Verified information, Estimated information, and Unavailable live supplier inventory. Never invent booking confirmations or live airline availability.`
 
   const chatMessages = [
     { role: 'system', content: systemPrompt },
@@ -199,15 +190,11 @@ Use the grounded facts when answering about the user's trip (${localAnswer ? loc
     { role: 'user', content: prompt },
   ]
 
-  // 1. Direct OpenAI if configured
   if (openaiKey) {
     try {
       const r = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${openaiKey}`,
-          'Content-Type': 'application/json',
-        },
+        headers: { Authorization: `Bearer ${openaiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: 'gpt-4o-mini', temperature: 0.4, messages: chatMessages }),
       })
       if (r.ok) {
@@ -220,11 +207,10 @@ Use the grounded facts when answering about the user's trip (${localAnswer ? loc
     }
   }
 
-  // 2. Direct Gemini if configured
   if (geminiKey) {
     try {
       const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        `https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -232,7 +218,11 @@ Use the grounded facts when answering about the user's trip (${localAnswer ? loc
             contents: [
               {
                 role: 'user',
-                parts: [{ text: `${systemPrompt}\n\nConversation:\n${historyMsgs.map((m) => `${m.role}: ${m.content}`).join('\n')}\nuser: ${prompt}` }],
+                parts: [
+                  {
+                    text: `${systemPrompt}\n\nConversation:\n${historyMsgs.map((m) => `${m.role}: ${m.content}`).join('\n')}\nuser: ${prompt}`,
+                  },
+                ],
               },
             ],
           }),
@@ -248,20 +238,12 @@ Use the grounded facts when answering about the user's trip (${localAnswer ? loc
     }
   }
 
-  // 3. Vercel AI Gateway (AI_GATEWAY_API_KEY or live production VERCEL_OIDC_TOKEN)
   if (gatewayKey) {
     try {
       const r = await fetch('https://ai-gateway.vercel.sh/v1/chat/completions', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${gatewayKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'google/gemini-2.5-flash',
-          temperature: 0.4,
-          messages: chatMessages,
-        }),
+        headers: { Authorization: `Bearer ${gatewayKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'google/gemini-2.5-flash', temperature: 0.4, messages: chatMessages }),
       })
       if (r.ok) {
         const j = await r.json()
@@ -276,11 +258,62 @@ Use the grounded facts when answering about the user's trip (${localAnswer ? loc
   return null
 }
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' })
+async function handlePlan(req, res) {
+  const preferences = req.body?.preferences
+  const summary = Array.isArray(req.body?.summary) ? req.body.summary : []
+  if (!preferences || typeof preferences.cityId !== 'string') {
+    return res.status(400).json({ error: 'Invalid preferences payload' })
   }
 
+  const openaiKey = process.env.OPENAI_API_KEY
+  if (!openaiKey) {
+    return res.status(200).json({
+      liveAi: false,
+      explanations: summary,
+      notice: 'Running on TripMind Deterministic Planning Engine (Generative LLM key not active).',
+    })
+  }
+
+  try {
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${openaiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        temperature: 0.3,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are TripMind AI. Return 3 concise bullet explanations (under 22 words each) justifying why this clustered itinerary fits the traveler.',
+          },
+          {
+            role: 'user',
+            content: `City: ${sanitizeText(preferences.cityId, 40)}, Days: ${Number(preferences.days) || 4}, Budget: ${sanitizeText(preferences.budget, 20)}, Base reasons: ${summary.join(' | ')}`,
+          },
+        ],
+      }),
+    })
+
+    if (!response.ok) return res.status(200).json({ liveAi: false, explanations: summary })
+    const json = await response.json()
+    const text = json?.choices?.[0]?.message?.content || ''
+    const lines = text
+      .split('\n')
+      .map((l) => l.replace(/^[-•*\d.\s]+/, '').trim())
+      .filter(Boolean)
+      .slice(0, 4)
+
+    return res.status(200).json({
+      liveAi: lines.length > 0,
+      explanations: lines.length > 0 ? lines : summary,
+    })
+  } catch {
+    return res.status(200).json({ liveAi: false, explanations: summary })
+  }
+}
+
+async function handleReplan(req, res) {
   const prompt = sanitizeText(req.body?.prompt, 400)
   const city = sanitizeText(req.body?.city, 80)
   const route = sanitizeText(req.body?.route, 160)
@@ -298,7 +331,6 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Prompt is required' })
   }
 
-  // Try real LLM first (OpenAI / Gemini / Vercel AI Gateway)
   const llmReply = await tryLlmResponse({
     prompt,
     city,
@@ -315,7 +347,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ liveAi: true, replyMessage: llmReply })
   }
 
-  // When query asks about open-world places outside local 14-city catalog, synthesize live Wikipedia + Open-Meteo + REST Countries facts
   if (needsLiveLookup && changesSummary.length === 0) {
     const worldReply = await synthesizeLiveWorldKnowledge({
       prompt,
@@ -332,4 +363,24 @@ export default async function handler(req, res) {
     liveAi: false,
     replyMessage: localAnswer || changesSummary.join(' '),
   })
+}
+
+export default async function handler(req, res) {
+  applySecurityHeaders(res)
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' })
+  }
+  if (!verifySameOrigin(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' })
+  }
+
+  const rl = checkRateLimit('ai', getClientIp(req), 40, 60_000)
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `Rate limit reached. Retry in ${rl.retryAfterSec}s.` })
+  }
+
+  const action = resolveAction(req)
+  if (action === 'plan') return handlePlan(req, res)
+  if (action === 'replan') return handleReplan(req, res)
+  return res.status(404).json({ error: 'Unknown AI action' })
 }

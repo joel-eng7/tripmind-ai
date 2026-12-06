@@ -4,9 +4,22 @@ export interface AuthUser {
   id: string
   name: string
   email: string
+  role?: 'customer' | 'admin'
   homeCity?: string | null
   homeCountry?: string | null
   homeCurrency?: string
+}
+
+export interface SupplierHealthSnapshot {
+  flights: { configured: boolean; provider: string; status: string }
+  hotels: { configured: boolean; provider: string; status: string }
+  activities: { configured: boolean; provider: string; status: string }
+  transport: { configured: boolean; provider: string; status: string }
+  restaurants: { configured: boolean; provider: string; status: string }
+  gateways: {
+    stripe: { configured: boolean; mode: string; webhookConfigured: boolean }
+    razorpay: { configured: boolean; mode: string; webhookConfigured: boolean }
+  }
 }
 
 export async function fetchAuthMe(): Promise<{
@@ -131,6 +144,16 @@ export async function fetchCloudBookingsApi(): Promise<BookingRecord[]> {
   }
 }
 
+export async function fetchSupplierHealthApi(): Promise<SupplierHealthSnapshot | null> {
+  try {
+    const res = await fetch('/api/bookings/suppliers')
+    if (!res.ok) return null
+    return (await res.json()) as SupplierHealthSnapshot
+  } catch {
+    return null
+  }
+}
+
 export async function verifyStripeCheckoutSessionApi(sessionId: string): Promise<{
   paid: boolean
   status?: string
@@ -156,4 +179,91 @@ export async function verifyStripeCheckoutSessionApi(sessionId: string): Promise
     status: data.status,
     booking: data.booking,
   }
+}
+
+export async function requestOrderRefundApi(payload: {
+  orderRef: string
+  reason: string
+  amountCents?: number
+}): Promise<{ ok: boolean; gatewayRefundId?: string; status?: string; paymentStatus?: string }> {
+  const res = await fetch('/api/bookings/refund', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  const data = (await res.json()) as {
+    ok?: boolean
+    gatewayRefundId?: string
+    status?: string
+    paymentStatus?: string
+    error?: string
+  }
+  if (!res.ok) {
+    throw new Error(data.error || 'Refund request failed.')
+  }
+  return {
+    ok: Boolean(data.ok),
+    gatewayRefundId: data.gatewayRefundId,
+    status: data.status,
+    paymentStatus: data.paymentStatus,
+  }
+}
+
+export async function submitSupportTicketApi(payload: {
+  name: string
+  email: string
+  orderRef?: string
+  category: string
+  subject: string
+  message: string
+}): Promise<{ ok: boolean; ticketId: string }> {
+  const res = await fetch('/api/bookings/support', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  const data = (await res.json()) as { ok?: boolean; ticketId?: string; error?: string }
+  if (!res.ok || !data.ticketId) {
+    throw new Error(data.error || 'Could not submit support request.')
+  }
+  return { ok: true, ticketId: data.ticketId }
+}
+
+export async function fetchAdminOverviewApi() {
+  const res = await fetch('/api/admin/overview', { credentials: 'include' })
+  const data = await res.json()
+  if (!res.ok) {
+    throw new Error(data?.error || 'Admin access denied.')
+  }
+  return data
+}
+
+export async function adminReconcileOrderApi(orderRef: string) {
+  const res = await fetch('/api/admin/reconcile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ orderRef }),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data?.error || 'Reconciliation failed.')
+  return data
+}
+
+export async function adminUpdateTicketApi(payload: {
+  ticketId: string
+  status: 'open' | 'in_progress' | 'resolved' | 'closed'
+  adminNotes?: string
+}) {
+  const res = await fetch('/api/admin/update-ticket', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data?.error || 'Could not update ticket.')
+  return data
 }

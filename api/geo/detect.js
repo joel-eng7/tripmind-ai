@@ -8,6 +8,62 @@ function decodeHeader(val) {
 }
 
 export default async function handler(req, res) {
+  const weatherCity = typeof req.query?.weatherCity === 'string'
+    ? req.query.weatherCity.replace(/[<>]/g, '').trim().slice(0, 60)
+    : ''
+
+  if (weatherCity) {
+    const apiKey = process.env.OPENWEATHER_API_KEY
+    if (apiKey) {
+      try {
+        const r = await fetch(
+          `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(weatherCity)}&units=metric&appid=${apiKey}`,
+        )
+        if (r.ok) {
+          const data = await r.json()
+          return res.status(200).json({
+            live: true,
+            tempC: Math.round(data?.main?.temp),
+            summary: `${data?.weather?.[0]?.description ?? 'Clear'} • ${Math.round(data?.main?.temp)}°C`,
+            source: 'OpenWeatherMap Live API',
+          })
+        }
+      } catch {
+        // Fall through to Open-Meteo geocoding + forecast
+      }
+    }
+
+    try {
+      const geoRes = await fetch(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(weatherCity)}&count=1&language=en&format=json`,
+      )
+      if (geoRes.ok) {
+        const g = await geoRes.json()
+        const hit = g?.results?.[0]
+        if (hit) {
+          const wRes = await fetch(
+            `https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m&timezone=auto`,
+          )
+          if (wRes.ok) {
+            const w = await wRes.json()
+            if (typeof w?.current?.temperature_2m === 'number') {
+              const t = Math.round(w.current.temperature_2m)
+              return res.status(200).json({
+                live: true,
+                tempC: t,
+                summary: `Live Open-Meteo reading • ${t}°C`,
+                source: 'Open-Meteo Live API',
+              })
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore network fallback
+    }
+    return res.status(200).json({ live: false })
+  }
+
   // 1. Prefer instant Vercel Edge Geo headers in deployed production
   const edgeCountryCode = decodeHeader(req.headers?.['x-vercel-ip-country'])
   const edgeCity = decodeHeader(req.headers?.['x-vercel-ip-city'])

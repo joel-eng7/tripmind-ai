@@ -117,7 +117,7 @@ export async function fetchWeatherSnapshot(cityId: string): Promise<{
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 2500)
-    const res = await fetch(`/api/weather/${encodeURIComponent(cityId)}`, {
+    const res = await fetch(`/api/geo/detect?weatherCity=${encodeURIComponent(cityId)}`, {
       signal: controller.signal,
     })
     clearTimeout(timer)
@@ -141,30 +141,29 @@ export async function fetchWeatherSnapshot(cityId: string): Promise<{
   }
 }
 
-function localRef(prefix: string): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-  let out = ''
-  for (let i = 0; i < 6; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)]
-  }
-  return `${prefix}-${out}`
-}
-
 export interface CheckoutPayload {
   tripId: string
   items: BookingCartItem[]
   travelerName: string
   travelerEmail: string
   travelerPhone: string
-  paymentMethod: 'stripe-checkout' | 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
+  paymentMethod: 'stripe-checkout' | 'razorpay' | 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
+  targetCurrency?: string
+  idempotencyKey?: string
   promoCode?: string
 }
 
 export interface CheckoutResponse {
   pending?: boolean
+  gateway?: 'stripe' | 'razorpay'
   checkoutUrl?: string
   stripeSessionId?: string
+  razorpayOrderId?: string
+  razorpayKeyId?: string
+  amountPaise?: number
+  currency?: string
   bookingRef: string
+  orderId?: string
   record?: BookingRecord
 }
 
@@ -172,10 +171,9 @@ export async function submitBookingCheckout(
   payload: CheckoutPayload,
 ): Promise<CheckoutResponse | BookingRecord> {
   const selectedItems = payload.items.filter((i) => i.selected)
-  let networkFailed = false
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 12000)
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 9000)
     const res = await fetch('/api/bookings/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -183,55 +181,12 @@ export async function submitBookingCheckout(
       body: JSON.stringify({ ...payload, items: selectedItems }),
       signal: controller.signal,
     })
-    clearTimeout(timer)
     const json = (await res.json()) as (CheckoutResponse & { error?: string }) | (BookingRecord & { error?: string })
-    if (res.ok) {
-      return json
+    if (!res.ok) {
+      throw new Error(json.error || `Checkout failed (HTTP ${res.status})`)
     }
-    throw new Error(json.error || `Checkout failed (HTTP ${res.status})`)
-  } catch (err) {
-    if (err instanceof Error && !err.message.includes('fetch') && err.name !== 'AbortError') {
-      throw err
-    }
-    networkFailed = true
-  }
-
-  if (!networkFailed) {
-    throw new Error('Checkout failed.')
-  }
-
-  const subtotalUsd = Math.round(selectedItems.reduce((s, i) => s + i.totalUsd, 0))
-  const taxesAndFeesUsd = Math.round(subtotalUsd * 0.06)
-  const cleanPromo = (payload.promoCode ?? '').trim().toUpperCase()
-  const discountUsd = cleanPromo === 'TRIP10' ? Math.round(subtotalUsd * 0.1) : 0
-  const totalPaidUsd = Math.max(1, subtotalUsd + taxesAndFeesUsd - discountUsd)
-  const issuedAt = new Date().toISOString()
-
-  return {
-    bookingRef: localRef('TRIP'),
-    tripId: payload.tripId,
-    createdAt: issuedAt,
-    travelerName: payload.travelerName,
-    travelerEmail: payload.travelerEmail,
-    travelerPhone: payload.travelerPhone || 'Not provided',
-    paymentMethod: payload.paymentMethod,
-    subtotalUsd,
-    taxesAndFeesUsd,
-    discountUsd,
-    totalPaidUsd,
-    promoCode: cleanPromo === 'TRIP10' ? 'TRIP10' : undefined,
-    status: 'Confirmed (Offline Local Sandbox)',
-    vouchers: selectedItems.map((item) => ({
-      voucherCode: localRef('VCH'),
-      pnr: localRef('TM'),
-      category: item.category,
-      title: item.title,
-      subtitle: item.subtitle,
-      dateOrSlot: item.dateOrSlot,
-      totalUsd: item.totalUsd,
-      status: 'Confirmed (Offline Sandbox)',
-      issuedAt,
-    })),
-    mode: 'local-sandbox',
+    return json
+  } finally {
+    clearTimeout(timer)
   }
 }

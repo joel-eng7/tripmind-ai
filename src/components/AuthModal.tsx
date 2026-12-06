@@ -211,7 +211,22 @@ export function AuthModal() {
                   )}
                 </div>
 
-                <div className="flex justify-end pt-2 border-t border-white/10">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+                  {user.role === 'admin' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalOpen(false)
+                        navigate('/admin')
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#38D9FF]/40 bg-[#38D9FF]/15 px-4 py-2 text-xs font-semibold text-[#38D9FF] hover:bg-[#38D9FF] hover:text-black transition"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Admin Ops Console
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-[#94A3B8]">Role: Customer</span>
+                  )}
                   <button
                     type="button"
                     onClick={() => void logoutAccount()}
@@ -291,13 +306,13 @@ export function AuthModal() {
 
                   <div>
                     <label htmlFor="auth-password" className="block text-[11px] font-semibold text-[#94A3B8] mb-1">
-                      Password {mode === 'register' && '(min. 6 characters)'}
+                      Password {mode === 'register' && '(min. 8 characters)'}
                     </label>
                     <input
                       id="auth-password"
                       type="password"
                       required
-                      minLength={6}
+                      minLength={8}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"

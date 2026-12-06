@@ -634,10 +634,28 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 — Explore the World. Let AI Plan the Journey.
               </span>
             </div>
-            <p className="text-center sm:text-right">
-              Smooth scroll via Lenis • ArcGIS 3D Satellite Globe • OpenStreetMap • Live Open-Meteo
-              Weather
-            </p>
+            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-4 gap-y-1 text-[11px] md:pr-44">
+              <Link to="/legal/terms" className="hover:text-white transition">
+                Terms
+              </Link>
+              <Link to="/legal/privacy" className="hover:text-white transition">
+                Privacy (DPDP)
+              </Link>
+              <Link to="/legal/refunds" className="hover:text-white transition">
+                Refunds
+              </Link>
+              <Link to="/legal/booking-policy" className="hover:text-white transition">
+                Booking Policy
+              </Link>
+              <Link to="/support" className="text-[#ff98a2] hover:underline transition">
+                Support
+              </Link>
+              {user?.role === 'admin' && (
+                <Link to="/admin" className="text-[#38D9FF] font-semibold hover:underline transition">
+                  Admin Ops
+                </Link>
+              )}
+            </div>
           </div>
         </footer>
       )}

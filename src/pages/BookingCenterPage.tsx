@@ -11,7 +11,9 @@ import {
   Lock,
   Plane,
   QrCode,
+  RotateCcw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Ticket,
@@ -22,7 +24,12 @@ import { useLenisChoreography } from '../components/motion/LenisEffects'
 import { useTrip } from '../context/TripContext'
 import { CITIES, CITY_BY_ID } from '../data/countries'
 import { resolveAirportCode, searchFlightsBetween } from '../engine/bookingEngine'
-import { verifyStripeCheckoutSessionApi } from '../services/cloudAuthService'
+import {
+  fetchSupplierHealthApi,
+  requestOrderRefundApi,
+  verifyStripeCheckoutSessionApi,
+  type SupplierHealthSnapshot,
+} from '../services/cloudAuthService'
 import { formatDualPrice } from '../services/currencyService'
 import type { BookingRecord, FlightCabin, FlightOption } from '../types/trip'
 
@@ -78,19 +85,25 @@ export function BookingCenterPage() {
     'Standard',
   )
 
-  // Checkout & Stripe / Sandbox Payment State
+  // Checkout & Payment Gateway State
   const [travelerName, setTravelerName] = useState('')
   const [travelerEmail, setTravelerEmail] = useState('')
   const [travelerPhone, setTravelerPhone] = useState('')
   const [promoCode, setPromoCode] = useState('')
-  const [paymentMethod, setPaymentMethod] = useState<
-    'stripe-checkout' | 'upi-sandbox' | 'wallet-sandbox'
-  >('stripe-checkout')
+  const [paymentMethod, setPaymentMethod] = useState<'stripe-checkout' | 'razorpay'>('stripe-checkout')
   const [paying, setPaying] = useState(false)
   const [verifyingStripe, setVerifyingStripe] = useState(false)
+  const [refundingRef, setRefundingRef] = useState<string | null>(null)
+  const [supplierHealth, setSupplierHealth] = useState<SupplierHealthSnapshot | null>(null)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null)
   const [latestConfirmation, setLatestConfirmation] = useState<BookingRecord | null>(null)
+
+  useEffect(() => {
+    fetchSupplierHealthApi().then((s) => {
+      if (s) setSupplierHealth(s)
+    })
+  }, [])
 
   useEffect(() => {
     if (user) {
@@ -197,12 +210,6 @@ export function BookingCenterPage() {
   const discountUsd =
     promoCode.trim().toUpperCase() === 'TRIP10' ? Math.round(subtotalUsd * 0.1) : 0
   const finalTotalUsd = Math.max(0, subtotalUsd + taxesUsd - discountUsd)
-  const finalTotalDual = formatDualPrice({
-    usdAmount: finalTotalUsd,
-    localCurrencyCode: activeLocalCurrencyCode,
-    homeCurrencyCode,
-    rates: fxRates.rates,
-  })
 
   const roomMultiplier =
     roomTier === 'Executive Suite' ? 1.65 : roomTier === 'Deluxe Terrace' ? 1.28 : 1
@@ -219,17 +226,20 @@ export function BookingCenterPage() {
       setCheckoutError('Select at least one travel arrangement before confirming payment.')
       return
     }
-    if (effectiveOfflineMode && paymentMethod === 'stripe-checkout') {
-      setCheckoutError('Live Stripe Checkout requires an internet connection. Go online or choose Instant Sandbox Pass for offline testing.')
+    if (effectiveOfflineMode) {
+      setCheckoutError('Payment gateways require an active internet connection. Reconnect before paying.')
       return
     }
     setPaying(true)
     try {
+      const idempotencyKey = `tm-${currentTrip.id}-${selectedItems.length}-${finalTotalUsd}-${paymentMethod}-${Math.floor(Date.now() / 30000)}`
       const result = await checkoutBookings({
         travelerName: travelerName.trim(),
         travelerEmail: travelerEmail.trim(),
         travelerPhone: travelerPhone.trim(),
         paymentMethod,
+        targetCurrency: paymentMethod === 'razorpay' ? 'INR' : 'USD',
+        idempotencyKey,
         promoCode: promoCode.trim(),
       })
       if (result.checkoutUrl) {
@@ -244,6 +254,30 @@ export function BookingCenterPage() {
       setCheckoutError(err instanceof Error ? err.message : 'Checkout failed. Please try again.')
     } finally {
       setPaying(false)
+    }
+  }
+
+  async function handleRefundOrder(rec: BookingRecord) {
+    setCheckoutError(null)
+    setCheckoutNotice(null)
+    setRefundingRef(rec.bookingRef)
+    try {
+      const res = await requestOrderRefundApi({
+        orderRef: rec.bookingRef,
+        reason: 'Traveler cancellation requested from Travel Wallet',
+      })
+      recordConfirmedBooking({
+        ...rec,
+        status: 'Refunded & Cancelled',
+        vouchers: rec.vouchers.map((v) => ({ ...v, status: 'Refunded' })),
+      })
+      setCheckoutNotice(
+        `Refund issued via ${rec.paymentMethod} (Gateway Refund ID: ${res.gatewayRefundId || 'recorded'}).`,
+      )
+    } catch (err) {
+      setCheckoutError(err instanceof Error ? err.message : 'Unable to process refund.')
+    } finally {
+      setRefundingRef(null)
     }
   }
 
@@ -343,6 +377,43 @@ export function BookingCenterPage() {
         </div>
       )}
 
+      {/* Honest Supplier Activation & Gateway Transparency Banner */}
+      {supplierHealth && (
+        <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 text-xs text-amber-100 space-y-2">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-white">
+                Supplier Integration &amp; Sandbox Gateway Disclosure
+              </p>
+              <p className="text-[11px] text-amber-100/90 mt-0.5">
+                Payments process via{' '}
+                <strong>
+                  Stripe ({supplierHealth.gateways.stripe.mode})
+                </strong>
+                . External airline, hotel, rail, and activity booking APIs are awaiting commercial
+                activation — orders pay into a refundable service hold rather than issuing fake
+                carrier PNRs.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+            {(['flights', 'hotels', 'activities', 'transport', 'restaurants'] as const).map((k) => (
+              <span
+                key={k}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  supplierHealth[k].configured
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                    : 'border-amber-300/30 bg-black/40 text-amber-200'
+                }`}
+              >
+                {k.toUpperCase()}: {supplierHealth[k].configured ? 'LIVE API' : 'AWAITING API KEY'}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Booking Filter Tabs */}
       <div className="flex flex-wrap items-center gap-2">
         {(
@@ -426,6 +497,17 @@ export function BookingCenterPage() {
                           <span className="rounded-full bg-emerald-500/20 border border-emerald-400/40 px-3 py-1 text-[11px] font-semibold text-emerald-200">
                             {rec.status}
                           </span>
+                          {user && !String(rec.status).toLowerCase().includes('refunded') && rec.stripeSessionId && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRefundOrder(rec)}
+                              disabled={refundingRef === rec.bookingRef}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/10 px-2.5 py-1 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              {refundingRef === rec.bookingRef ? 'Refunding…' : 'Cancel & Refund'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => downloadConfirmationPass(rec)}
@@ -1073,30 +1155,45 @@ export function BookingCenterPage() {
 
             <div className="space-y-1.5">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#b0b0b0]">
-                Payment Gateway
+                Payment Gateway ({paymentMethod === 'razorpay' ? 'Settles in INR' : 'Settles in USD'})
               </p>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'stripe-checkout', label: 'Stripe Card' },
-                    { id: 'upi-sandbox', label: 'Quick UPI Pass' },
-                    { id: 'wallet-sandbox', label: 'Instant Wallet' },
-                  ] as const
-                ).map((pm) => (
-                  <button
-                    key={pm.id}
-                    type="button"
-                    onClick={() => setPaymentMethod(pm.id)}
-                    className={`flex items-center justify-center gap-1 rounded-xl border py-2 text-[11px] font-semibold transition ${
-                      paymentMethod === pm.id
-                        ? 'border-[#ff98a2] bg-[#ff98a2]/15 text-[#ff98a2]'
-                        : 'border-white/12 bg-black/45 text-[#b0b0b0] hover:text-white'
-                    }`}
-                  >
-                    <CreditCard className="h-3 w-3" />
-                    {pm.label}
-                  </button>
-                ))}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('stripe-checkout')}
+                  className={`flex flex-col items-start gap-0.5 rounded-xl border p-2.5 text-left transition ${
+                    paymentMethod === 'stripe-checkout'
+                      ? 'border-[#ff98a2] bg-[#ff98a2]/15 text-[#ff98a2]'
+                      : 'border-white/12 bg-black/45 text-[#b0b0b0] hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <CreditCard className="h-3.5 w-3.5" /> Stripe Checkout (USD)
+                  </span>
+                  <span className="text-[10px] opacity-80">
+                    {supplierHealth?.gateways.stripe.configured
+                      ? `Connected (${supplierHealth.gateways.stripe.mode})`
+                      : 'Ready on server'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('razorpay')}
+                  className={`flex flex-col items-start gap-0.5 rounded-xl border p-2.5 text-left transition ${
+                    paymentMethod === 'razorpay'
+                      ? 'border-[#ff98a2] bg-[#ff98a2]/15 text-[#ff98a2]'
+                      : 'border-white/12 bg-black/45 text-[#b0b0b0] hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <CreditCard className="h-3.5 w-3.5" /> Razorpay (INR / UPI)
+                  </span>
+                  <span className="text-[10px] opacity-80">
+                    {supplierHealth?.gateways.razorpay.configured
+                      ? `Connected (${supplierHealth.gateways.razorpay.mode})`
+                      : 'Awaiting Merchant KYC'}
+                  </span>
+                </button>
               </div>
             </div>
 
@@ -1110,8 +1207,8 @@ export function BookingCenterPage() {
               <Lock className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
               <span>
                 {paymentMethod === 'stripe-checkout'
-                  ? 'Redirects to official Stripe Checkout (Sandbox test card 4242… supported) and stores verified vouchers in Neon Postgres.'
-                  : 'Instant local/API sandbox confirmation voucher mode for offline or fast simulation.'}
+                  ? `Backend computes authoritative total (${finalTotalUsd} USD) and redirects to official Stripe Checkout. No card data touches TripMind servers.`
+                  : 'Razorpay UPI / Cards requires activated RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET after merchant KYC.'}
               </span>
             </div>
 
@@ -1123,15 +1220,24 @@ export function BookingCenterPage() {
               <Sparkles className="h-4 w-4 shrink-0" />
               <span className="truncate">
                 {paying
-                  ? paymentMethod === 'stripe-checkout'
-                    ? 'Redirecting to Stripe Checkout…'
-                    : 'Verifying Booking Reservations…'
-                  : paymentMethod === 'stripe-checkout'
-                    ? `PAY ${finalTotalDual.inlineText} WITH STRIPE`
-                    : `PAY ${finalTotalDual.inlineText} & CONFIRM`}
+                  ? 'Initiating Verified Gateway Session…'
+                  : paymentMethod === 'razorpay'
+                    ? 'START RAZORPAY ORDER (INR)'
+                    : `PAY USD $${finalTotalUsd} VIA STRIPE`}
               </span>
               <ArrowRight className="h-4 w-4 shrink-0" />
             </button>
+            <p className="text-[10px] text-center text-[#94A3B8]">
+              By continuing, you agree to our{' '}
+              <Link to="/legal/booking-policy" className="text-[#ff98a2] underline">
+                Booking &amp; Fee Policy
+              </Link>{' '}
+              and{' '}
+              <Link to="/legal/refunds" className="text-[#38D9FF] underline">
+                Refund Policy
+              </Link>
+              .
+            </p>
           </form>
 
           {latestConfirmation && (

@@ -408,7 +408,7 @@ export interface BookingRecord {
   travelerName: string
   travelerEmail: string
   travelerPhone: string
-  paymentMethod: 'stripe-checkout' | 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
+  paymentMethod: 'stripe-checkout' | 'razorpay' | 'card-test' | 'upi-sandbox' | 'wallet-sandbox'
   subtotalUsd: number
   taxesAndFeesUsd: number
   discountUsd: number

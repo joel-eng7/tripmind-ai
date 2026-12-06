@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { ensureSchema, getSql, hasDatabaseConfigured } from './db.js'
+import { isAdminEmail } from './security.js'
 
 const COOKIE_NAME = 'tripmind_session'
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30 // 30 days
@@ -145,7 +146,7 @@ export async function getAuthenticatedUser(req) {
   const sql = getSql()
   const tokenHash = hashToken(rawToken)
   const rows = await sql`
-    SELECT u.id, u.name, u.email, u.home_city, u.home_country, u.home_currency, u.created_at, s.id AS session_id
+    SELECT u.id, u.name, u.email, u.role, u.home_city, u.home_country, u.home_currency, u.created_at, s.id AS session_id
     FROM sessions s
     JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ${tokenHash}
@@ -154,16 +155,34 @@ export async function getAuthenticatedUser(req) {
   `
   if (!rows || rows.length === 0) return null
   const r = rows[0]
+  const resolvedRole = isAdminEmail(r.email) ? 'admin' : r.role || 'customer'
+  if (resolvedRole !== r.role) {
+    await sql`UPDATE users SET role = ${resolvedRole} WHERE id = ${r.id}`.catch(() => {})
+  }
   return {
     id: r.id,
     name: r.name,
     email: r.email,
+    role: resolvedRole,
     homeCity: r.home_city,
     homeCountry: r.home_country,
     homeCurrency: r.home_currency || 'USD',
     createdAt: r.created_at,
     sessionId: r.session_id,
   }
+}
+
+export async function requireAdminUser(req, res) {
+  const user = await getAuthenticatedUser(req)
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required.' })
+    return null
+  }
+  if (user.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator privileges required.' })
+    return null
+  }
+  return user
 }
 
 export async function revokeSessionByRequest(req) {

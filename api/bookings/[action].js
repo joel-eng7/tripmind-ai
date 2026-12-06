@@ -1,6 +1,25 @@
+import crypto from 'node:crypto'
 import Stripe from 'stripe'
 import { ensureSchema, getSql, hasDatabaseConfigured } from '../_lib/db.js'
 import { getAuthenticatedUser, sanitizeText } from '../_lib/auth.js'
+import {
+  applySecurityHeaders,
+  checkRateLimit,
+  getClientIp,
+  recordAuditLog,
+  verifySameOrigin,
+} from '../_lib/security.js'
+import {
+  computeAuthoritativeOrderQuote,
+  getSupplierHealthStatus,
+} from '../_lib/suppliers.js'
+import {
+  createRazorpayOrder,
+  createRazorpayRefund,
+  fetchRazorpayPayment,
+  isRazorpayConfigured,
+  verifyRazorpayCheckoutSignature,
+} from '../_lib/razorpay.js'
 
 function makeRef(prefix) {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -34,12 +53,17 @@ function resolveAction(req) {
   return sanitizeText(pathPart.split('/').filter(Boolean).pop() || '', 40)
 }
 
+async function handleSuppliers(req, res) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' })
+  return res.status(200).json(getSupplierHealthStatus())
+}
+
 async function handleList(req, res) {
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' })
   }
   if (!hasDatabaseConfigured()) {
-    return res.status(200).json({ bookings: [] })
+    return res.status(200).json({ bookings: [], orders: [] })
   }
   const user = await getAuthenticatedUser(req)
   if (!user) {
@@ -49,18 +73,57 @@ async function handleList(req, res) {
   try {
     await ensureSchema()
     const sql = getSql()
-    const rows = await sql`
-      SELECT record_json, status, created_at
-      FROM bookings
-      WHERE (user_id = ${user.id} OR LOWER(traveler_email) = LOWER(${user.email}))
-        AND status NOT LIKE 'Pending%'
-      ORDER BY created_at DESC
-      LIMIT 25
-    `
-    return res.status(200).json({ bookings: rows.map((r) => r.record_json) })
+    const [legacyRows, orderRows] = await Promise.all([
+      sql`
+        SELECT record_json, status, created_at
+        FROM bookings
+        WHERE (user_id = ${user.id} OR LOWER(traveler_email) = LOWER(${user.email}))
+          AND status NOT LIKE 'Pending%'
+        ORDER BY created_at DESC
+        LIMIT 25
+      `,
+      sql`
+        SELECT o.*,
+               COALESCE(
+                 (SELECT json_agg(r ORDER BY r.created_at DESC) FROM refunds r WHERE r.order_id = o.id),
+                 '[]'::json
+               ) AS refunds_json,
+               COALESCE(
+                 (SELECT json_agg(p ORDER BY p.created_at DESC) FROM payments p WHERE p.order_id = o.id),
+                 '[]'::json
+               ) AS payments_json
+        FROM orders o
+        WHERE (o.user_id = ${user.id} OR LOWER(o.traveler_email) = LOWER(${user.email}))
+        ORDER BY o.created_at DESC
+        LIMIT 25
+      `,
+    ])
+
+    return res.status(200).json({
+      bookings: legacyRows.map((r) => r.record_json),
+      orders: orderRows,
+    })
   } catch (err) {
     console.error('[bookings/list]', err)
     return res.status(500).json({ error: 'Could not load cloud bookings.' })
+  }
+}
+
+async function handleQuote(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+  try {
+    const body = req.body || {}
+    const quote = await computeAuthoritativeOrderQuote({
+      items: Array.isArray(body.items) ? body.items : [],
+      promoCode: sanitizeText(body.promoCode, 20),
+      targetCurrency: sanitizeText(body.targetCurrency || 'USD', 8),
+    })
+    return res.status(200).json({
+      quote,
+      suppliers: getSupplierHealthStatus(),
+    })
+  } catch (err) {
+    return res.status(400).json({ error: err?.message || 'Unable to compute server quote.' })
   }
 }
 
@@ -68,225 +131,335 @@ async function handleCheckout(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' })
   }
+  const rl = checkRateLimit('bookings-checkout', getClientIp(req), 20, 5 * 60_000)
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.retryAfterSec}s.` })
+  }
 
   const body = req.body || {}
   const items = Array.isArray(body.items) ? body.items.filter((i) => i && i.selected !== false) : []
   const travelerName = sanitizeText(body.travelerName, 80)
   const travelerEmail = sanitizeText(body.travelerEmail, 100)
   const travelerPhone = sanitizeText(body.travelerPhone, 30)
-  const paymentMethod = sanitizeText(body.paymentMethod, 30) || 'stripe-checkout'
+  const gateway = sanitizeText(body.paymentMethod || body.gateway, 30) || 'stripe-checkout'
   const promoCode = sanitizeText(body.promoCode, 20).toUpperCase()
   const tripId = sanitizeText(body.tripId, 60) || 'tripmind-trip'
+  const idempotencyKey = sanitizeText(body.idempotencyKey, 100) || null
+  const requestedCurrency = sanitizeText(body.targetCurrency || (gateway === 'razorpay' ? 'INR' : 'USD'), 8)
 
-  if (!travelerName || !travelerEmail || !travelerEmail.includes('@')) {
+  if (!travelerName || !travelerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(travelerEmail)) {
     return res.status(400).json({ error: 'Please provide a valid traveler name and email.' })
   }
-  if (items.length === 0) {
-    return res.status(400).json({ error: 'Select at least one booking item to confirm.' })
+
+  let quote
+  try {
+    quote = await computeAuthoritativeOrderQuote({
+      items,
+      promoCode,
+      targetCurrency: gateway === 'razorpay' ? 'INR' : requestedCurrency || 'USD',
+    })
+  } catch (err) {
+    return res.status(400).json({ error: err?.message || 'Invalid booking cart items.' })
   }
 
-  const subtotalUsd = Math.round(
-    items.reduce((sum, item) => sum + Math.max(0, Number(item.totalUsd) || 0), 0),
-  )
-  const taxesAndFeesUsd = Math.round(subtotalUsd * 0.06)
-  const discountUsd = promoCode === 'TRIP10' ? Math.round(subtotalUsd * 0.1) : 0
-  const totalPaidUsd = Math.max(1, subtotalUsd + taxesAndFeesUsd - discountUsd)
-  const issuedAt = new Date().toISOString()
-  const bookingRef = makeRef('TRIP')
+  if (gateway !== 'stripe-checkout' && gateway !== 'card-test' && gateway !== 'razorpay') {
+    return res.status(400).json({
+      error:
+        'Unverified sandbox payment methods are disabled in production mode. Choose Stripe Checkout or Razorpay.',
+    })
+  }
 
   let authUser = null
   try {
     authUser = await getAuthenticatedUser(req)
   } catch {
-    // Allow guest checkout cleanly
+    authUser = null
   }
 
-  const stripeSecret = process.env.STRIPE_SECRET_KEY
-  const wantsStripe =
-    Boolean(stripeSecret) &&
-    (paymentMethod === 'stripe-checkout' || paymentMethod === 'card-test')
+  if (!hasDatabaseConfigured()) {
+    return res.status(503).json({ error: 'Cloud database not configured for order persistence.' })
+  }
+  await ensureSchema()
+  const sql = getSql()
 
-  if (wantsStripe) {
+  if (idempotencyKey) {
+    const dup = await sql`
+      SELECT id, order_ref, payment_status, pricing_snapshot
+      FROM orders
+      WHERE idempotency_key = ${idempotencyKey}
+      LIMIT 1
+    `
+    if (dup.length > 0 && dup[0].payment_status !== 'pending') {
+      return res.status(409).json({
+        error: `Order ${dup[0].order_ref} was already processed (${dup[0].payment_status}). Refresh Wallet instead of double-paying.`,
+        orderRef: dup[0].order_ref,
+      })
+    }
+  }
+
+  const orderId = `ord_${crypto.randomUUID()}`
+  const bookingRef = makeRef('TRIP')
+  const issuedAt = new Date().toISOString()
+
+  if (gateway === 'razorpay') {
+    if (!isRazorpayConfigured()) {
+      return res.status(503).json({
+        error:
+          'Razorpay merchant account is not activated yet (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET missing). Complete merchant KYC or select Stripe Checkout.',
+        awaitingActivation: 'razorpay',
+      })
+    }
+
     try {
-      const stripe = new Stripe(stripeSecret)
-      const origin = resolveOrigin(req)
-
-      const lineItems = items.map((item) => ({
-        price_data: {
-          currency: 'usd',
-          unit_amount: Math.max(100, Math.round((Number(item.totalUsd) || 1) * 100)),
-          product_data: {
-            name: sanitizeText(item.title, 100) || 'TripMind Arrangement',
-            description:
-              [
-                sanitizeText(item.category, 24).toUpperCase(),
-                sanitizeText(item.dateOrSlot, 60),
-                sanitizeText(item.subtitle, 100),
-              ]
-                .filter(Boolean)
-                .join(' • ') || undefined,
-          },
-        },
-        quantity: 1,
-      }))
-
-      if (taxesAndFeesUsd > 0) {
-        lineItems.push({
-          price_data: {
-            currency: 'usd',
-            unit_amount: taxesAndFeesUsd * 100,
-            product_data: {
-              name: 'Taxes & Carrier Fees (6%)',
-              description: `Trip booking reference ${bookingRef}`,
-            },
-          },
-          quantity: 1,
-        })
-      }
-
-      let discounts
-      if (discountUsd > 0) {
-        const coupon = await stripe.coupons.create({
-          amount_off: discountUsd * 100,
-          currency: 'usd',
-          duration: 'once',
-          name: 'TRIP10 Promo (10% off)',
-        })
-        discounts = [{ coupon: coupon.id }]
-      }
-
-      const session = await stripe.checkout.sessions.create({
-        mode: 'payment',
-        customer_email: travelerEmail,
-        line_items: lineItems,
-        ...(discounts ? { discounts } : {}),
-        success_url: `${origin}/booking?stripe_session_id={CHECKOUT_SESSION_ID}&booking_ref=${encodeURIComponent(bookingRef)}`,
-        cancel_url: `${origin}/booking?stripe_canceled=1`,
-        metadata: {
-          bookingRef,
-          tripId,
-          travelerName,
-          promoCode: promoCode === 'TRIP10' ? 'TRIP10' : '',
-        },
+      const rzpOrder = await createRazorpayOrder({
+        amountPaise: quote.totalCents,
+        currency: 'INR',
+        receipt: bookingRef,
+        notes: { tripId, travelerEmail, bookingRef },
       })
 
-      const vouchers = items.map((item) => ({
-        voucherCode: makeRef('VCH'),
-        pnr: makeRef('TM'),
-        category: sanitizeText(item.category, 20) || 'activity',
-        title: sanitizeText(item.title, 140),
-        subtitle: sanitizeText(item.subtitle, 180),
-        dateOrSlot: sanitizeText(item.dateOrSlot, 60),
-        totalUsd: Math.round(Number(item.totalUsd) || 0),
-        status: 'Pending Stripe Payment',
-        issuedAt,
-      }))
+      await sql`
+        INSERT INTO orders (
+          id, order_ref, user_id, trip_id, idempotency_key,
+          currency, subtotal_cents, fee_cents, discount_cents, total_cents,
+          fx_rate, fx_source, pricing_snapshot, payment_status, supplier_status,
+          gateway, traveler_name, traveler_email, traveler_phone, cancellation_policy
+        )
+        VALUES (
+          ${orderId}, ${bookingRef}, ${authUser?.id || null}, ${tripId}, ${idempotencyKey},
+          'INR', ${quote.subtotalCents}, ${quote.feeCents}, ${quote.discountCents}, ${quote.totalCents},
+          ${quote.fxRate}, ${quote.fxSource}, ${JSON.stringify(quote)}::jsonb, 'pending', 'awaiting_supplier_activation',
+          'razorpay', ${travelerName}, ${travelerEmail}, ${travelerPhone}, ${quote.cancellationPolicy}
+        )
+      `
+      await sql`
+        INSERT INTO payments (
+          id, order_id, gateway, gateway_order_id, amount_cents, currency, status, raw_status
+        )
+        VALUES (
+          ${`pay_${crypto.randomUUID()}`}, ${orderId}, 'razorpay', ${rzpOrder.id},
+          ${quote.totalCents}, 'INR', 'pending', ${rzpOrder.status || 'created'}
+        )
+      `
 
-      const pendingRecord = {
-        bookingRef,
-        tripId,
-        createdAt: issuedAt,
-        travelerName,
-        travelerEmail,
-        travelerPhone: travelerPhone || 'Not provided',
-        paymentMethod: 'stripe-checkout',
-        subtotalUsd,
-        taxesAndFeesUsd,
-        discountUsd,
-        totalPaidUsd,
-        promoCode: promoCode === 'TRIP10' ? 'TRIP10' : undefined,
-        status: 'Pending Stripe Payment',
-        stripeSessionId: session.id,
-        vouchers,
-        mode: 'api-verified',
-      }
-
-      if (hasDatabaseConfigured()) {
-        await ensureSchema()
-        const sql = getSql()
+      for (const item of quote.items) {
         await sql`
-          INSERT INTO bookings (
-            booking_ref, user_id, trip_id, stripe_session_id,
-            traveler_name, traveler_email, total_paid_usd, currency,
-            status, payment_mode, record_json
-          )
+          INSERT INTO supplier_bookings (id, order_id, category, item_title, supplier_name, supplier_status, metadata)
           VALUES (
-            ${bookingRef}, ${authUser?.id || null}, ${tripId}, ${session.id},
-            ${travelerName}, ${travelerEmail}, ${totalPaidUsd}, 'usd',
-            'Pending Stripe Payment', 'stripe-checkout', ${JSON.stringify(pendingRecord)}::jsonb
+            ${`sb_${crypto.randomUUID()}`}, ${orderId}, ${item.category}, ${item.title},
+            'Awaiting Supplier API Activation', 'awaiting_supplier_activation', ${JSON.stringify(item)}::jsonb
           )
-          ON CONFLICT (booking_ref) DO NOTHING
         `
       }
 
+      await recordAuditLog(sql, {
+        actorUserId: authUser?.id,
+        actorEmail: travelerEmail,
+        action: 'order.created.razorpay',
+        resourceType: 'order',
+        resourceId: bookingRef,
+        req,
+        metadata: { totalCents: quote.totalCents, currency: 'INR' },
+      })
+
       return res.status(200).json({
         pending: true,
-        checkoutUrl: session.url,
-        stripeSessionId: session.id,
+        gateway: 'razorpay',
         bookingRef,
-        record: pendingRecord,
+        orderId,
+        razorpayOrderId: rzpOrder.id,
+        razorpayKeyId: process.env.RAZORPAY_KEY_ID,
+        amountPaise: quote.totalCents,
+        currency: 'INR',
+        quote,
       })
     } catch (err) {
-      console.error('[bookings/checkout Stripe]', err)
-      return res.status(502).json({
-        error: err?.message || 'Unable to start Stripe Checkout session.',
-      })
+      return res.status(502).json({ error: err?.message || 'Razorpay order initiation failed.' })
     }
   }
 
-  const vouchers = items.map((item) => ({
-    voucherCode: makeRef('VCH'),
-    pnr: makeRef('TM'),
-    category: sanitizeText(item.category, 20) || 'activity',
-    title: sanitizeText(item.title, 140),
-    subtitle: sanitizeText(item.subtitle, 180),
-    dateOrSlot: sanitizeText(item.dateOrSlot, 60),
-    totalUsd: Math.round(Number(item.totalUsd) || 0),
-    status: 'Confirmed (Sandbox)',
-    issuedAt,
-  }))
-
-  const record = {
-    bookingRef,
-    tripId,
-    createdAt: issuedAt,
-    travelerName,
-    travelerEmail,
-    travelerPhone: travelerPhone || 'Not provided',
-    paymentMethod,
-    subtotalUsd,
-    taxesAndFeesUsd,
-    discountUsd,
-    totalPaidUsd,
-    promoCode: promoCode === 'TRIP10' ? 'TRIP10' : undefined,
-    status: 'Confirmed (Sandbox Test Payment)',
-    vouchers,
-    mode: 'api-verified',
+  // Stripe Checkout flow
+  const stripeSecret = process.env.STRIPE_SECRET_KEY
+  if (!stripeSecret) {
+    return res.status(503).json({
+      error: 'Stripe payment gateway is not configured on this server.',
+    })
   }
 
-  if (hasDatabaseConfigured()) {
-    try {
-      await ensureSchema()
-      const sql = getSql()
+  try {
+    const stripe = new Stripe(stripeSecret)
+    const origin = resolveOrigin(req)
+    const settlementCurrency = quote.currency.toLowerCase()
+    const stripeIsLive = stripeSecret.startsWith('sk_live_')
+
+    const lineItems = quote.items.map((item) => ({
+      price_data: {
+        currency: settlementCurrency,
+        unit_amount: Math.max(100, Math.round(item.totalUsd * quote.fxRate * 100)),
+        product_data: {
+          name: item.title.slice(0, 100),
+          description:
+            [
+              `${item.category.toUpperCase()} Hold (Supplier API awaiting activation)`,
+              item.dateOrSlot,
+              item.subtitle,
+            ]
+              .filter(Boolean)
+              .join(' • ')
+              .slice(0, 200) || undefined,
+        },
+      },
+      quantity: 1,
+    }))
+
+    if (quote.feeCents > 0) {
+      lineItems.push({
+        price_data: {
+          currency: settlementCurrency,
+          unit_amount: quote.feeCents,
+          product_data: {
+            name: 'Platform & Payment Processing Fee (6%)',
+            description: `Order reference ${bookingRef}`,
+          },
+        },
+        quantity: 1,
+      })
+    }
+
+    let discounts
+    if (quote.discountCents > 0) {
+      const coupon = await stripe.coupons.create({
+        amount_off: quote.discountCents,
+        currency: settlementCurrency,
+        duration: 'once',
+        name: 'TRIP10 Promo (10% off)',
+      })
+      discounts = [{ coupon: coupon.id }]
+    }
+
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      customer_email: travelerEmail,
+      line_items: lineItems,
+      ...(discounts ? { discounts } : {}),
+      success_url: `${origin}/booking?stripe_session_id={CHECKOUT_SESSION_ID}&booking_ref=${encodeURIComponent(bookingRef)}`,
+      cancel_url: `${origin}/booking?stripe_canceled=1`,
+      metadata: {
+        orderId,
+        orderRef: bookingRef,
+        bookingRef,
+        tripId,
+        travelerName,
+        promoCode: quote.promoApplied || '',
+      },
+    })
+
+    const vouchers = quote.items.map((item) => ({
+      voucherCode: makeRef('REQ'),
+      pnr: 'PENDING-SUPPLIER',
+      category: item.category,
+      title: item.title,
+      subtitle: item.subtitle,
+      dateOrSlot: item.dateOrSlot,
+      totalUsd: Math.round(item.totalUsd),
+      status: 'Pending Stripe Payment (Awaiting Supplier Activation)',
+      issuedAt,
+    }))
+
+    const pendingRecord = {
+      bookingRef,
+      tripId,
+      createdAt: issuedAt,
+      travelerName,
+      travelerEmail,
+      travelerPhone: travelerPhone || 'Not provided',
+      paymentMethod: 'stripe-checkout',
+      subtotalUsd: Math.round(quote.subtotalUsd),
+      taxesAndFeesUsd: Math.round(quote.feeUsd),
+      discountUsd: Math.round(quote.discountUsd),
+      totalPaidUsd: Math.round(quote.totalUsd),
+      promoCode: quote.promoApplied,
+      status: 'Pending Stripe Payment',
+      stripeSessionId: session.id,
+      vouchers,
+      mode: 'api-verified',
+    }
+
+    await sql`
+      INSERT INTO orders (
+        id, order_ref, user_id, trip_id, idempotency_key,
+        currency, subtotal_cents, fee_cents, discount_cents, total_cents,
+        fx_rate, fx_source, pricing_snapshot, payment_status, supplier_status,
+        gateway, traveler_name, traveler_email, traveler_phone, cancellation_policy
+      )
+      VALUES (
+        ${orderId}, ${bookingRef}, ${authUser?.id || null}, ${tripId}, ${idempotencyKey},
+        ${quote.currency}, ${quote.subtotalCents}, ${quote.feeCents}, ${quote.discountCents}, ${quote.totalCents},
+        ${quote.fxRate}, ${quote.fxSource}, ${JSON.stringify(quote)}::jsonb, 'pending', 'awaiting_supplier_activation',
+        'stripe', ${travelerName}, ${travelerEmail}, ${travelerPhone}, ${quote.cancellationPolicy}
+      )
+    `
+    await sql`
+      INSERT INTO payments (
+        id, order_id, gateway, gateway_order_id, amount_cents, currency, status, raw_status
+      )
+      VALUES (
+        ${`pay_${crypto.randomUUID()}`}, ${orderId}, 'stripe', ${session.id},
+        ${quote.totalCents}, ${quote.currency}, 'pending', 'open'
+      )
+    `
+    for (const item of quote.items) {
       await sql`
-        INSERT INTO bookings (
-          booking_ref, user_id, trip_id, stripe_session_id,
-          traveler_name, traveler_email, total_paid_usd, currency,
-          status, payment_mode, record_json
-        )
+        INSERT INTO supplier_bookings (id, order_id, category, item_title, supplier_name, supplier_status, metadata)
         VALUES (
-          ${bookingRef}, ${authUser?.id || null}, ${tripId}, ${null},
-          ${travelerName}, ${travelerEmail}, ${totalPaidUsd}, 'usd',
-          ${record.status}, ${paymentMethod}, ${JSON.stringify(record)}::jsonb
+          ${`sb_${crypto.randomUUID()}`}, ${orderId}, ${item.category}, ${item.title},
+          'Awaiting Supplier API Activation', 'awaiting_supplier_activation', ${JSON.stringify(item)}::jsonb
         )
-        ON CONFLICT (booking_ref) DO NOTHING
       `
-    } catch (err) {
-      console.error('[bookings/checkout DB insert]', err)
     }
-  }
+    await sql`
+      INSERT INTO bookings (
+        booking_ref, user_id, trip_id, stripe_session_id,
+        traveler_name, traveler_email, total_paid_usd, currency,
+        status, payment_mode, record_json
+      )
+      VALUES (
+        ${bookingRef}, ${authUser?.id || null}, ${tripId}, ${session.id},
+        ${travelerName}, ${travelerEmail}, ${Math.round(quote.totalUsd)}, ${settlementCurrency},
+        'Pending Stripe Payment', ${stripeIsLive ? 'stripe-live' : 'stripe-sandbox'}, ${JSON.stringify(pendingRecord)}::jsonb
+      )
+      ON CONFLICT (booking_ref) DO NOTHING
+    `
 
-  return res.status(200).json(record)
+    await recordAuditLog(sql, {
+      actorUserId: authUser?.id,
+      actorEmail: travelerEmail,
+      action: 'order.created.stripe',
+      resourceType: 'order',
+      resourceId: bookingRef,
+      req,
+      metadata: {
+        stripeSessionId: session.id,
+        totalCents: quote.totalCents,
+        currency: quote.currency,
+        stripeMode: stripeIsLive ? 'live' : 'sandbox',
+      },
+    })
+
+    return res.status(200).json({
+      pending: true,
+      checkoutUrl: session.url,
+      stripeSessionId: session.id,
+      bookingRef,
+      orderId,
+      record: pendingRecord,
+    })
+  } catch (err) {
+    console.error('[bookings/checkout Stripe]', err)
+    return res.status(502).json({
+      error: err?.message || 'Unable to start Stripe Checkout session.',
+    })
+  }
 }
 
 async function handleVerifyStripe(req, res) {
@@ -319,48 +492,72 @@ async function handleVerifyStripe(req, res) {
     try {
       authUser = await getAuthenticatedUser(req)
     } catch {
-      // ignore
+      authUser = null
     }
 
-    const totalPaidUsd = Math.max(1, Math.round((session.amount_total || 0) / 100))
+    const isLive = stripeSecret.startsWith('sk_live_')
+    const paymentStatus = isLive ? 'paid_live' : 'paid_sandbox'
     const bookingRef = session.metadata?.bookingRef || makeRef('TRIP')
-    const confirmedStatus = 'Confirmed (Stripe Sandbox Paid)'
+    const confirmedStatus = isLive
+      ? 'Payment Verified (Stripe Live) — Awaiting Supplier Confirmation'
+      : 'Payment Verified (Stripe Sandbox) — Awaiting Supplier Activation'
     const nowIso = new Date().toISOString()
 
-    if (hasDatabaseConfigured()) {
-      await ensureSchema()
-      const sql = getSql()
-      const existing = await sql`
-        SELECT record_json FROM bookings
-        WHERE stripe_session_id = ${sessionId} OR booking_ref = ${bookingRef}
-        LIMIT 1
-      `
+    await ensureSchema()
+    const sql = getSql()
 
-      if (existing && existing.length > 0 && existing[0].record_json) {
-        const rec = existing[0].record_json
-        const updatedRecord = {
-          ...rec,
-          bookingRef: rec.bookingRef || bookingRef,
-          status: confirmedStatus,
-          stripeSessionId: sessionId,
-          verifiedAt: nowIso,
-          totalPaidUsd: rec.totalPaidUsd || totalPaidUsd,
-          vouchers: Array.isArray(rec.vouchers)
-            ? rec.vouchers.map((v) => ({ ...v, status: 'Confirmed (Stripe Verified)' }))
-            : [],
-          mode: 'api-verified',
-        }
-        await sql`
-          UPDATE bookings
-          SET status = ${confirmedStatus},
-              user_id = COALESCE(user_id, ${authUser?.id || null}),
-              record_json = ${JSON.stringify(updatedRecord)}::jsonb
-          WHERE booking_ref = ${updatedRecord.bookingRef}
-        `
-        return res.status(200).json({ paid: true, booking: updatedRecord })
+    await sql`
+      UPDATE payments
+      SET status = ${paymentStatus},
+          gateway_payment_id = ${session.payment_intent || session.id},
+          payment_intent_id = ${session.payment_intent || null},
+          signature_verified = true,
+          raw_status = ${session.payment_status},
+          paid_at = NOW()
+      WHERE gateway_order_id = ${sessionId}
+    `
+    await sql`
+      UPDATE orders
+      SET payment_status = ${paymentStatus},
+          user_id = COALESCE(user_id, ${authUser?.id || null}),
+          updated_at = NOW()
+      WHERE order_ref = ${bookingRef}
+    `
+
+    const existing = await sql`
+      SELECT record_json FROM bookings
+      WHERE stripe_session_id = ${sessionId} OR booking_ref = ${bookingRef}
+      LIMIT 1
+    `
+
+    let updatedRecord
+    if (existing && existing.length > 0 && existing[0].record_json) {
+      const rec = existing[0].record_json
+      updatedRecord = {
+        ...rec,
+        bookingRef: rec.bookingRef || bookingRef,
+        status: confirmedStatus,
+        stripeSessionId: sessionId,
+        verifiedAt: nowIso,
+        vouchers: Array.isArray(rec.vouchers)
+          ? rec.vouchers.map((v) => ({
+              ...v,
+              pnr: 'AWAITING-SUPPLIER-API',
+              status: 'Payment Verified — Supplier Activation Pending',
+            }))
+          : [],
+        mode: 'api-verified',
       }
-
-      const fallbackRecord = {
+      await sql`
+        UPDATE bookings
+        SET status = ${confirmedStatus},
+            user_id = COALESCE(user_id, ${authUser?.id || null}),
+            record_json = ${JSON.stringify(updatedRecord)}::jsonb
+        WHERE booking_ref = ${updatedRecord.bookingRef}
+      `
+    } else {
+      const totalPaidUsd = Math.max(1, Math.round((session.amount_total || 0) / 100))
+      updatedRecord = {
         bookingRef,
         tripId: session.metadata?.tripId || 'tripmind-trip',
         createdAt: nowIso,
@@ -379,14 +576,14 @@ async function handleVerifyStripe(req, res) {
         stripeSessionId: sessionId,
         vouchers: [
           {
-            voucherCode: makeRef('VCH'),
-            pnr: makeRef('TM'),
+            voucherCode: makeRef('REQ'),
+            pnr: 'AWAITING-SUPPLIER-API',
             category: 'stay',
-            title: `TripMind Paid Package (${bookingRef})`,
-            subtitle: 'Verified via Stripe Checkout Session',
+            title: `TripMind Paid Service Hold (${bookingRef})`,
+            subtitle: 'Verified payment receipt — live GDS/hotel supplier awaiting activation',
             dateOrSlot: nowIso.slice(0, 10),
             totalUsd: totalPaidUsd,
-            status: 'Confirmed (Stripe Verified)',
+            status: 'Payment Verified — Supplier Activation Pending',
             issuedAt: nowIso,
           },
         ],
@@ -399,46 +596,280 @@ async function handleVerifyStripe(req, res) {
           status, payment_mode, record_json
         )
         VALUES (
-          ${bookingRef}, ${authUser?.id || null}, ${fallbackRecord.tripId}, ${sessionId},
-          ${fallbackRecord.travelerName}, ${fallbackRecord.travelerEmail}, ${totalPaidUsd}, 'usd',
-          ${confirmedStatus}, 'stripe-checkout', ${JSON.stringify(fallbackRecord)}::jsonb
+          ${bookingRef}, ${authUser?.id || null}, ${updatedRecord.tripId}, ${sessionId},
+          ${updatedRecord.travelerName}, ${updatedRecord.travelerEmail}, ${totalPaidUsd}, ${session.currency || 'usd'},
+          ${confirmedStatus}, ${isLive ? 'stripe-live' : 'stripe-sandbox'}, ${JSON.stringify(updatedRecord)}::jsonb
         )
         ON CONFLICT (booking_ref) DO UPDATE SET
           status = ${confirmedStatus},
-          record_json = ${JSON.stringify(fallbackRecord)}::jsonb
+          record_json = ${JSON.stringify(updatedRecord)}::jsonb
       `
-      return res.status(200).json({ paid: true, booking: fallbackRecord })
     }
 
-    return res.status(200).json({
-      paid: true,
-      booking: {
-        bookingRef,
-        tripId: session.metadata?.tripId || 'tripmind-trip',
-        createdAt: nowIso,
-        travelerName: session.metadata?.travelerName || 'TripMind Traveler',
-        travelerEmail: session.customer_email || 'traveler@tripmind.ai',
-        travelerPhone: 'Provided at Stripe',
-        paymentMethod: 'stripe-checkout',
-        subtotalUsd: totalPaidUsd,
-        taxesAndFeesUsd: 0,
-        discountUsd: 0,
-        totalPaidUsd,
-        status: confirmedStatus,
-        vouchers: [],
-        mode: 'api-verified',
-      },
+    await recordAuditLog(sql, {
+      actorUserId: authUser?.id,
+      actorEmail: updatedRecord.travelerEmail,
+      action: 'payment.stripe.verified',
+      resourceType: 'order',
+      resourceId: bookingRef,
+      req,
+      metadata: { sessionId, paymentStatus },
     })
+
+    return res.status(200).json({ paid: true, booking: updatedRecord })
   } catch (err) {
     console.error('[bookings/verify-stripe]', err)
     return res.status(500).json({ error: err?.message || 'Unable to verify Stripe payment.' })
   }
 }
 
+async function handleVerifyRazorpay(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+  if (!isRazorpayConfigured()) {
+    return res.status(503).json({ error: 'Razorpay is not configured on this server.' })
+  }
+
+  const orderId = sanitizeText(req.body?.razorpayOrderId, 100)
+  const paymentId = sanitizeText(req.body?.razorpayPaymentId, 100)
+  const signature = sanitizeText(req.body?.razorpaySignature, 200)
+
+  if (!verifyRazorpayCheckoutSignature({ orderId, paymentId, signature })) {
+    return res.status(400).json({ error: 'Razorpay payment signature verification failed.' })
+  }
+
+  try {
+    const payment = await fetchRazorpayPayment(paymentId)
+    if (payment.status !== 'captured' && payment.status !== 'authorized') {
+      return res.status(400).json({ error: `Payment is in "${payment.status}" state.` })
+    }
+
+    await ensureSchema()
+    const sql = getSql()
+    const isLive = String(process.env.RAZORPAY_KEY_ID || '').startsWith('rzp_live_')
+    const paymentStatus = isLive ? 'paid_live' : 'paid_sandbox'
+
+    await sql`
+      UPDATE payments
+      SET status = ${paymentStatus},
+          gateway_payment_id = ${paymentId},
+          signature_verified = true,
+          raw_status = ${payment.status},
+          paid_at = NOW()
+      WHERE gateway_order_id = ${orderId}
+    `
+    await sql`
+      UPDATE orders
+      SET payment_status = ${paymentStatus}, updated_at = NOW()
+      WHERE id IN (SELECT order_id FROM payments WHERE gateway_order_id = ${orderId})
+    `
+
+    await recordAuditLog(sql, {
+      action: 'payment.razorpay.verified',
+      resourceType: 'payment',
+      resourceId: paymentId,
+      req,
+      metadata: { razorpayOrderId: orderId, status: payment.status },
+    })
+
+    return res.status(200).json({ paid: true, paymentId, orderId, paymentStatus })
+  } catch (err) {
+    return res.status(502).json({ error: err?.message || 'Razorpay verification failed.' })
+  }
+}
+
+async function handleRefund(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+  if (!hasDatabaseConfigured()) {
+    return res.status(503).json({ error: 'Database not configured.' })
+  }
+
+  const user = await getAuthenticatedUser(req)
+  if (!user) {
+    return res.status(401).json({ error: 'Please sign in to request a refund.' })
+  }
+
+  const orderRef = sanitizeText(req.body?.orderRef, 80)
+  const reason = sanitizeText(req.body?.reason, 200) || 'Customer requested cancellation'
+  const partialAmountCents = Number(req.body?.amountCents) || 0
+  if (!orderRef) {
+    return res.status(400).json({ error: 'orderRef is required.' })
+  }
+
+  await ensureSchema()
+  const sql = getSql()
+
+  const rows = await sql`
+    SELECT o.*, p.id AS payment_id, p.gateway_order_id, p.gateway_payment_id, p.payment_intent_id
+    FROM orders o
+    LEFT JOIN payments p ON p.order_id = o.id AND p.status IN ('paid_sandbox', 'paid_live')
+    WHERE o.order_ref = ${orderRef}
+    LIMIT 1
+  `
+  if (rows.length === 0) {
+    return res.status(404).json({ error: 'Order not found.' })
+  }
+
+  const order = rows[0]
+  if (
+    user.role !== 'admin' &&
+    order.user_id !== user.id &&
+    String(order.traveler_email).toLowerCase() !== user.email.toLowerCase()
+  ) {
+    return res.status(403).json({ error: 'Not authorized to refund this order.' })
+  }
+
+  if (order.payment_status !== 'paid_sandbox' && order.payment_status !== 'paid_live') {
+    return res.status(400).json({ error: `Cannot refund order with status "${order.payment_status}".` })
+  }
+
+  const refundAmountCents =
+    partialAmountCents > 0 && partialAmountCents < order.total_cents
+      ? Math.round(partialAmountCents)
+      : order.total_cents
+  const isPartial = refundAmountCents < order.total_cents
+
+  try {
+    let gatewayRefundId = null
+    let gatewayRefundStatus = 'pending'
+
+    if (order.gateway === 'stripe') {
+      const stripe = new Stripe(process.env.STRIPE_SECRET_KEY)
+      const pi =
+        order.payment_intent_id ||
+        (order.gateway_order_id
+          ? (await stripe.checkout.sessions.retrieve(order.gateway_order_id)).payment_intent
+          : null)
+      if (!pi) {
+        return res.status(400).json({ error: 'Stripe PaymentIntent not found for this order.' })
+      }
+      const r = await stripe.refunds.create({
+        payment_intent: String(pi),
+        amount: refundAmountCents,
+        reason: 'requested_by_customer',
+      })
+      gatewayRefundId = r.id
+      gatewayRefundStatus = r.status || 'succeeded'
+    } else if (order.gateway === 'razorpay') {
+      if (!order.gateway_payment_id) {
+        return res.status(400).json({ error: 'Razorpay payment ID missing.' })
+      }
+      const r = await createRazorpayRefund({
+        paymentId: order.gateway_payment_id,
+        amountPaise: refundAmountCents,
+        notes: { reason, orderRef },
+      })
+      gatewayRefundId = r.id
+      gatewayRefundStatus = r.status || 'processed'
+    } else {
+      return res.status(400).json({ error: `Refund unsupported for gateway "${order.gateway}".` })
+    }
+
+    const nextPaymentStatus = isPartial ? 'partially_refunded' : 'refunded'
+    const refundId = `ref_${crypto.randomUUID()}`
+
+    await sql`
+      INSERT INTO refunds (
+        id, order_id, payment_id, gateway, gateway_refund_id,
+        amount_cents, currency, reason, status, created_by
+      )
+      VALUES (
+        ${refundId}, ${order.id}, ${order.payment_id}, ${order.gateway}, ${gatewayRefundId},
+        ${refundAmountCents}, ${order.currency}, ${reason}, ${gatewayRefundStatus}, ${user.email}
+      )
+    `
+    await sql`
+      UPDATE orders
+      SET payment_status = ${nextPaymentStatus},
+          supplier_status = 'cancelled',
+          updated_at = NOW()
+      WHERE id = ${order.id}
+    `
+    await sql`
+      UPDATE bookings
+      SET status = ${isPartial ? 'Partially Refunded' : 'Refunded & Cancelled'}
+      WHERE booking_ref = ${orderRef}
+    `
+
+    await recordAuditLog(sql, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'order.refunded',
+      resourceType: 'order',
+      resourceId: orderRef,
+      req,
+      metadata: { gatewayRefundId, refundAmountCents, currency: order.currency, isPartial },
+    })
+
+    return res.status(200).json({
+      ok: true,
+      refundId,
+      gatewayRefundId,
+      status: gatewayRefundStatus,
+      paymentStatus: nextPaymentStatus,
+      amountCents: refundAmountCents,
+      currency: order.currency,
+    })
+  } catch (err) {
+    return res.status(502).json({ error: err?.message || 'Gateway refund failed.' })
+  }
+}
+
+async function handleSupport(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+  const rl = checkRateLimit('support-ticket', getClientIp(req), 8, 10 * 60_000)
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `Rate limit reached. Retry in ${rl.retryAfterSec}s.` })
+  }
+  if (!hasDatabaseConfigured()) {
+    return res.status(503).json({ error: 'Support database unavailable.' })
+  }
+
+  const name = sanitizeText(req.body?.name, 80)
+  const email = sanitizeText(req.body?.email, 100)
+  const orderRef = sanitizeText(req.body?.orderRef, 60) || null
+  const category = sanitizeText(req.body?.category, 40) || 'booking_help'
+  const subject = sanitizeText(req.body?.subject, 140)
+  const message = sanitizeText(req.body?.message, 1500)
+
+  if (!name || !email || !email.includes('@') || !subject || !message) {
+    return res.status(400).json({ error: 'Name, email, subject, and message are required.' })
+  }
+
+  const user = await getAuthenticatedUser(req).catch(() => null)
+  await ensureSchema()
+  const sql = getSql()
+  const ticketId = `TKT-${makeRef('TM')}`
+
+  await sql`
+    INSERT INTO support_tickets (id, user_id, order_ref, name, email, category, subject, message)
+    VALUES (${ticketId}, ${user?.id || null}, ${orderRef}, ${name}, ${email}, ${category}, ${subject}, ${message})
+  `
+  await recordAuditLog(sql, {
+    actorUserId: user?.id,
+    actorEmail: email,
+    action: 'support.ticket_created',
+    resourceType: 'support_ticket',
+    resourceId: ticketId,
+    req,
+    metadata: { category, orderRef },
+  })
+
+  return res.status(201).json({ ok: true, ticketId, status: 'open' })
+}
+
 export default async function handler(req, res) {
+  applySecurityHeaders(res)
+  if (!verifySameOrigin(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' })
+  }
   const action = resolveAction(req)
+  if (action === 'suppliers') return handleSuppliers(req, res)
   if (action === 'list') return handleList(req, res)
+  if (action === 'quote') return handleQuote(req, res)
   if (action === 'checkout') return handleCheckout(req, res)
   if (action === 'verify-stripe') return handleVerifyStripe(req, res)
+  if (action === 'razorpay-verify') return handleVerifyRazorpay(req, res)
+  if (action === 'refund') return handleRefund(req, res)
+  if (action === 'support') return handleSupport(req, res)
   return res.status(404).json({ error: 'Unknown booking action' })
 }

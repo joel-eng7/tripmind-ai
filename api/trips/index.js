@@ -1,5 +1,6 @@
 import { ensureSchema, getSql, hasDatabaseConfigured } from '../_lib/db.js'
 import { getAuthenticatedUser, sanitizeText } from '../_lib/auth.js'
+import { applySecurityHeaders, recordAuditLog, verifySameOrigin } from '../_lib/security.js'
 
 async function upsertOneTrip(sql, userId, trip) {
   if (!trip || typeof trip !== 'object' || typeof trip.id !== 'string' || !trip.id) return
@@ -27,6 +28,10 @@ async function upsertOneTrip(sql, userId, trip) {
 }
 
 export default async function handler(req, res) {
+  applySecurityHeaders(res)
+  if (!verifySameOrigin(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' })
+  }
   if (!hasDatabaseConfigured()) {
     return res.status(503).json({ error: 'Cloud database not configured.' })
   }
@@ -117,6 +122,14 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Trip id is required' })
       }
       await sql`DELETE FROM trips WHERE id = ${tripId} AND user_id = ${user.id}`
+      await recordAuditLog(sql, {
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'trip.deleted',
+        resourceType: 'trip',
+        resourceId: tripId,
+        req,
+      })
       return res.status(200).json({ ok: true, deletedId: tripId })
     }
 
