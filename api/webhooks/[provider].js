@@ -72,8 +72,7 @@ export default async function handler(req, res) {
     const orderRef = obj.metadata?.orderRef || obj.metadata?.bookingRef || null
 
     if (event.type === 'checkout.session.completed' && obj.payment_status === 'paid') {
-      const isLive = String(stripeKey).startsWith('sk_live_')
-      const paymentStatus = isLive ? 'paid_live' : 'paid_sandbox'
+      const paymentStatus = 'captured'
 
       await sql`
         UPDATE orders
@@ -167,10 +166,9 @@ export default async function handler(req, res) {
     }
 
     const rzpOrderId = paymentEntity.order_id || refundEntity.payment_id || null
-    const isLive = String(process.env.RAZORPAY_KEY_ID || '').startsWith('rzp_live_')
 
     if (eventType === 'payment.captured') {
-      const paymentStatus = isLive ? 'paid_live' : 'paid_sandbox'
+      const paymentStatus = 'captured'
       await sql`
         UPDATE payments
         SET status = ${paymentStatus},

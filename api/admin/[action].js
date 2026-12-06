@@ -2,6 +2,7 @@ import Stripe from 'stripe'
 import { ensureSchema, getSql, hasDatabaseConfigured } from '../_lib/db.js'
 import { requireAdminUser, sanitizeText } from '../_lib/auth.js'
 import { applySecurityHeaders, recordAuditLog, verifySameOrigin } from '../_lib/security.js'
+import { getActivationStagesStatus, getBusinessProfile } from '../_lib/businessConfig.js'
 import { getSupplierHealthStatus } from '../_lib/suppliers.js'
 
 function resolveAction(req) {
@@ -36,18 +37,22 @@ export default async function handler(req, res) {
       recentRefunds,
       recentTickets,
       recentAudits,
+      securityAlerts,
       recentWebhooks,
+      recentReferrals,
     ] = await Promise.all([
       sql`
         SELECT
           (SELECT COUNT(*)::int FROM users) AS users_count,
           (SELECT COUNT(*)::int FROM trips) AS trips_count,
           (SELECT COUNT(*)::int FROM orders) AS orders_count,
-          (SELECT COUNT(*)::int FROM orders WHERE payment_status IN ('paid_sandbox', 'paid_live')) AS paid_orders_count,
-          (SELECT COUNT(*)::int FROM orders WHERE payment_status = 'pending') AS pending_orders_count,
+          (SELECT COUNT(*)::int FROM orders WHERE payment_status IN ('captured', 'authorised', 'paid_sandbox', 'paid_live')) AS paid_orders_count,
+          (SELECT COALESCE(SUM(inr_reporting_paise), 0)::bigint FROM orders WHERE payment_status IN ('captured', 'authorised', 'paid_sandbox', 'paid_live')) AS inr_reporting_paise_total,
+          (SELECT COUNT(*)::int FROM orders WHERE payment_status IN ('created', 'pending')) AS pending_orders_count,
           (SELECT COUNT(*)::int FROM orders WHERE payment_status IN ('failed', 'disputed')) AS failed_or_disputed_count,
           (SELECT COUNT(*)::int FROM refunds) AS refunds_count,
-          (SELECT COUNT(*)::int FROM support_tickets WHERE status = 'open') AS open_tickets_count
+          (SELECT COUNT(*)::int FROM support_tickets WHERE status = 'open') AS open_tickets_count,
+          (SELECT COUNT(*)::int FROM affiliate_referrals) AS affiliate_referrals_count
       `,
       sql`
         SELECT id, name, email, role, home_city, home_country, home_currency, created_at
@@ -73,20 +78,33 @@ export default async function handler(req, res) {
         SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 40
       `,
       sql`
+        SELECT * FROM audit_logs
+        WHERE action LIKE '%failed%' OR action LIKE '%rejected%' OR action LIKE '%dispute%'
+        ORDER BY created_at DESC LIMIT 20
+      `,
+      sql`
         SELECT event_id, gateway, event_type, order_id, processed_at
         FROM payment_events ORDER BY processed_at DESC LIMIT 25
       `,
+      sql`
+        SELECT * FROM affiliate_referrals ORDER BY updated_at DESC LIMIT 30
+      `,
     ])
 
+    const suppliers = getSupplierHealthStatus()
     return res.status(200).json({
       stats: counts[0] || {},
-      suppliers: getSupplierHealthStatus(),
+      businessProfile: getBusinessProfile(),
+      activationStages: getActivationStagesStatus(suppliers),
+      suppliers,
       users: recentUsers,
       orders: recentOrders,
       refunds: recentRefunds,
       tickets: recentTickets,
       auditLogs: recentAudits,
+      securityAlerts,
       webhookEvents: recentWebhooks,
+      affiliateReferrals: recentReferrals,
     })
   }
 
@@ -131,12 +149,9 @@ export default async function handler(req, res) {
     if (ord.gateway === 'stripe' && ord.gateway_order_id && process.env.STRIPE_SECRET_KEY) {
       const stripe = new Stripe(process.env.STRIPE_SECRET_KEY)
       const s = await stripe.checkout.sessions.retrieve(ord.gateway_order_id)
-      const isLive = process.env.STRIPE_SECRET_KEY.startsWith('sk_live_')
       const nextStatus =
         s.payment_status === 'paid'
-          ? isLive
-            ? 'paid_live'
-            : 'paid_sandbox'
+          ? 'captured'
           : s.status === 'expired'
             ? 'failed'
             : ord.payment_status

@@ -104,16 +104,41 @@ export async function ensureSchema() {
         fee_cents INTEGER NOT NULL DEFAULT 0,
         discount_cents INTEGER NOT NULL DEFAULT 0,
         total_cents INTEGER NOT NULL DEFAULT 0,
+        inr_reporting_paise INTEGER NOT NULL DEFAULT 0,
+        inr_fx_rate NUMERIC(14, 6) NOT NULL DEFAULT 85.2,
         fx_rate NUMERIC(14, 6) NOT NULL DEFAULT 1,
         fx_source TEXT NOT NULL DEFAULT 'USD Base',
         pricing_snapshot JSONB NOT NULL,
-        payment_status TEXT NOT NULL DEFAULT 'pending',
-        supplier_status TEXT NOT NULL DEFAULT 'awaiting_supplier_activation',
+        payment_status TEXT NOT NULL DEFAULT 'created',
+        supplier_status TEXT NOT NULL DEFAULT 'draft',
         gateway TEXT NOT NULL,
         traveler_name TEXT NOT NULL,
         traveler_email TEXT NOT NULL,
         traveler_phone TEXT,
         cancellation_policy TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS inr_reporting_paise INTEGER NOT NULL DEFAULT 0`
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS inr_fx_rate NUMERIC(14, 6) NOT NULL DEFAULT 85.2`
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS affiliate_referrals (
+        id TEXT PRIMARY KEY,
+        referral_token TEXT NOT NULL UNIQUE,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        trip_id TEXT NOT NULL,
+        partner_id TEXT NOT NULL,
+        supplier_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        item_title TEXT NOT NULL,
+        destination_city TEXT,
+        target_url TEXT NOT NULL,
+        affiliate_tagged BOOLEAN NOT NULL DEFAULT false,
+        external_booking_ref TEXT,
+        customer_reported_status TEXT NOT NULL DEFAULT 'redirected',
+        notes TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )

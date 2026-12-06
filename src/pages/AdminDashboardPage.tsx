@@ -5,10 +5,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   CreditCard,
+  ExternalLink,
   Headphones,
   Lock,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Users,
 } from 'lucide-react'
@@ -18,21 +20,17 @@ import {
   adminUpdateTicketApi,
   fetchAdminOverviewApi,
   requestOrderRefundApi,
+  type ActivationStageSnapshot,
+  type AffiliateReferralRecord,
+  type BusinessProfileSnapshot,
+  type SupplierHealthSnapshot,
 } from '../services/cloudAuthService'
 
 interface AdminOverviewData {
   stats: Record<string, number>
-  suppliers: {
-    flights: { configured: boolean; provider: string; status: string }
-    hotels: { configured: boolean; provider: string; status: string }
-    activities: { configured: boolean; provider: string; status: string }
-    transport: { configured: boolean; provider: string; status: string }
-    restaurants: { configured: boolean; provider: string; status: string }
-    gateways: {
-      stripe: { configured: boolean; mode: string; webhookConfigured: boolean }
-      razorpay: { configured: boolean; mode: string; webhookConfigured: boolean }
-    }
-  }
+  businessProfile?: BusinessProfileSnapshot
+  activationStages?: ActivationStageSnapshot[]
+  suppliers: SupplierHealthSnapshot
   users: Array<{
     id: string
     name: string
@@ -48,6 +46,7 @@ interface AdminOverviewData {
     traveler_email: string
     currency: string
     total_cents: number
+    inr_reporting_paise?: number
     payment_status: string
     supplier_status: string
     gateway: string
@@ -84,6 +83,15 @@ interface AdminOverviewData {
     ip_address?: string
     created_at: string
   }>
+  securityAlerts?: Array<{
+    id: string
+    actor_email?: string
+    action: string
+    resource_type: string
+    resource_id?: string
+    ip_address?: string
+    created_at: string
+  }>
   webhookEvents: Array<{
     event_id: string
     gateway: string
@@ -91,6 +99,7 @@ interface AdminOverviewData {
     order_id?: string
     processed_at: string
   }>
+  affiliateReferrals?: AffiliateReferralRecord[]
 }
 
 export function AdminDashboardPage() {
@@ -99,7 +108,9 @@ export function AdminDashboardPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [tab, setTab] = useState<'orders' | 'suppliers' | 'tickets' | 'users' | 'audit'>('orders')
+  const [tab, setTab] = useState<
+    'orders' | 'affiliates' | 'suppliers' | 'tickets' | 'users' | 'audit'
+  >('orders')
 
   const loadOverview = useCallback(async () => {
     setLoading(true)
@@ -171,8 +182,8 @@ export function AdminDashboardPage() {
           </h1>
           <p className="text-xs sm:text-sm text-[#CBD5E1] leading-relaxed">
             {!user
-              ? 'Sign in with an authorized administrator email to inspect platform orders, gateway reconciliation, supplier health, support tickets, and audit logs.'
-              : `Signed in as ${user.email} (${user.role || 'customer'}). Administrator role is enforced server-side via ADMIN_EMAILS in Vercel environment configuration.`}
+              ? 'Sign in with an authorized administrator email to inspect orders, INR reporting totals, affiliate referrals, supplier registry configurations, support tickets, and security logs.'
+              : `Signed in as ${user.email} (${user.role || 'customer'}). Administrator privileges are enforced server-side via ADMIN_EMAILS in Vercel environment configuration.`}
           </p>
           <div className="flex flex-wrap justify-center gap-3 pt-2">
             {!user && (
@@ -196,15 +207,17 @@ export function AdminDashboardPage() {
     )
   }
 
+  const inrTotal = Math.round(Number(data?.stats?.inr_reporting_paise_total || 0) / 100)
+
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-7 sm:px-6 pb-24 space-y-6">
       <div className="space-glass rounded-2xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38D9FF]">
-            RBAC ADMIN CONSOLE • NEON POSTGRES + GATEWAY OPS
+            RBAC ADMIN CONSOLE • INDIA REPORTING CURRENCY (INR) • STAGES A–E
           </p>
           <h1 className="font-panchang text-2xl sm:text-3xl font-bold uppercase text-white mt-1">
-            Operations, Reconciliation &amp; Compliance
+            Operations, Suppliers, Affiliates &amp; Security
           </h1>
         </div>
         <button
@@ -233,21 +246,39 @@ export function AdminDashboardPage() {
 
       {data && (
         <>
+          {/* Progressive Activation Stages A-E */}
+          {data.activationStages && (
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
+              {data.activationStages.map((st) => (
+                <div key={st.stage} className="space-glass rounded-xl p-3 space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-mono">
+                    <span className="text-[#ff98a2] font-bold">{st.stage}</span>
+                    <span className="text-[#38D9FF]">{st.status}</span>
+                  </div>
+                  <p className="text-xs font-bold text-white">{st.title}</p>
+                  <p className="text-[10px] text-[#94A3B8]">{st.summary}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* KPIs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
             {[
               { label: 'Users', val: data.stats.users_count ?? 0 },
-              { label: 'Cloud Trips', val: data.stats.trips_count ?? 0 },
-              { label: 'Total Orders', val: data.stats.orders_count ?? 0 },
-              { label: 'Paid Orders', val: data.stats.paid_orders_count ?? 0 },
+              { label: 'Trips', val: data.stats.trips_count ?? 0 },
+              { label: 'Referrals', val: data.stats.affiliate_referrals_count ?? 0 },
+              { label: 'Orders', val: data.stats.orders_count ?? 0 },
+              { label: 'Captured', val: data.stats.paid_orders_count ?? 0 },
+              { label: 'INR Reported', val: `₹${inrTotal.toLocaleString()}` },
               { label: 'Pending', val: data.stats.pending_orders_count ?? 0 },
-              { label: 'Failed / Disputed', val: data.stats.failed_or_disputed_count ?? 0 },
+              { label: 'Failed/Disp.', val: data.stats.failed_or_disputed_count ?? 0 },
               { label: 'Refunds', val: data.stats.refunds_count ?? 0 },
               { label: 'Open Tickets', val: data.stats.open_tickets_count ?? 0 },
             ].map((k) => (
-              <div key={k.label} className="space-glass rounded-xl p-3.5">
-                <p className="font-mono text-[10px] uppercase text-[#94A3B8]">{k.label}</p>
-                <p className="font-anton text-2xl text-white mt-1">{k.val}</p>
+              <div key={k.label} className="space-glass rounded-xl p-3">
+                <p className="font-mono text-[9px] uppercase text-[#94A3B8]">{k.label}</p>
+                <p className="font-anton text-xl text-white mt-1 truncate">{k.val}</p>
               </div>
             ))}
           </div>
@@ -257,10 +288,19 @@ export function AdminDashboardPage() {
             {(
               [
                 { id: 'orders', label: `Orders & Refunds (${data.orders.length})`, icon: CreditCard },
-                { id: 'suppliers', label: 'Supplier & Webhook Health', icon: Activity },
+                {
+                  id: 'affiliates',
+                  label: `Affiliate Referrals (${data.affiliateReferrals?.length ?? 0})`,
+                  icon: ExternalLink,
+                },
+                { id: 'suppliers', label: 'Supplier Registry & Health', icon: Activity },
                 { id: 'tickets', label: `Support Queue (${data.tickets.length})`, icon: Headphones },
                 { id: 'users', label: `Users (${data.users.length})`, icon: Users },
-                { id: 'audit', label: `Audit Logs (${data.auditLogs.length})`, icon: ShieldCheck },
+                {
+                  id: 'audit',
+                  label: `Audit & Security (${data.securityAlerts?.length ?? 0} alerts)`,
+                  icon: ShieldCheck,
+                },
               ] as const
             ).map((t) => {
               const Icon = t.icon
@@ -285,20 +325,21 @@ export function AdminDashboardPage() {
           {tab === 'orders' && (
             <section className="space-glass rounded-2xl p-5 space-y-3 overflow-x-auto">
               <h2 className="font-panchang text-sm font-bold uppercase text-white">
-                Orders, Gateway Status &amp; Reconciliation
+                Orders, Gateway Status, INR Reporting &amp; Reconciliation
               </h2>
               {data.orders.length === 0 ? (
                 <p className="text-xs text-[#94A3B8] py-4">No orders created yet.</p>
               ) : (
-                <table className="w-full text-left text-xs border-collapse min-w-[780px]">
+                <table className="w-full text-left text-xs border-collapse min-w-[860px]">
                   <thead>
                     <tr className="border-b border-white/10 text-[10px] font-mono uppercase text-[#94A3B8]">
                       <th className="py-2 pr-3">Order Ref</th>
                       <th className="py-2 pr-3">Customer</th>
-                      <th className="py-2 pr-3">Amount</th>
+                      <th className="py-2 pr-3">Charge Amount</th>
+                      <th className="py-2 pr-3">INR Report</th>
                       <th className="py-2 pr-3">Gateway</th>
-                      <th className="py-2 pr-3">Payment Status</th>
-                      <th className="py-2 pr-3">Supplier Status</th>
+                      <th className="py-2 pr-3">Payment State</th>
+                      <th className="py-2 pr-3">Booking State</th>
                       <th className="py-2 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -313,6 +354,9 @@ export function AdminDashboardPage() {
                         <td className="py-2.5 pr-3 font-mono text-white">
                           {o.currency} {(o.total_cents / 100).toFixed(2)}
                         </td>
+                        <td className="py-2.5 pr-3 font-mono text-[#38D9FF]">
+                          ₹{Math.round(Number(o.inr_reporting_paise || 0) / 100).toLocaleString()}
+                        </td>
                         <td className="py-2.5 pr-3 uppercase font-mono">{o.gateway}</td>
                         <td className="py-2.5 pr-3">{o.payment_status}</td>
                         <td className="py-2.5 pr-3 text-[#94A3B8]">{o.supplier_status}</td>
@@ -324,7 +368,7 @@ export function AdminDashboardPage() {
                           >
                             Reconcile
                           </button>
-                          {(o.payment_status === 'paid_sandbox' || o.payment_status === 'paid_live') && (
+                          {['captured', 'authorised', 'paid_sandbox', 'paid_live'].includes(o.payment_status) && (
                             <button
                               type="button"
                               onClick={() => void handleRefund(o.order_ref)}
@@ -343,67 +387,89 @@ export function AdminDashboardPage() {
             </section>
           )}
 
-          {tab === 'suppliers' && (
-            <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-glass rounded-2xl p-5 space-y-3 text-xs">
-                <h2 className="font-panchang text-sm font-bold uppercase text-white">
-                  Supplier &amp; Gateway Integration Matrix
-                </h2>
-                {(['flights', 'hotels', 'activities', 'transport', 'restaurants'] as const).map((k) => {
-                  const s = data.suppliers[k]
-                  return (
-                    <div key={k} className="rounded-xl border border-white/10 bg-black/40 p-3 flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-bold uppercase text-white">{k}</p>
-                        <p className="text-[11px] text-[#94A3B8] mt-0.5">{s.provider}</p>
-                      </div>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-mono ${
-                          s.configured
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-amber-500/15 text-amber-200'
-                        }`}
-                      >
-                        {s.status}
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
+          {tab === 'affiliates' && (
+            <section className="space-glass rounded-2xl p-5 space-y-3 overflow-x-auto text-xs">
+              <h2 className="font-panchang text-sm font-bold uppercase text-white">
+                Stage B Affiliate Partner Redirects &amp; Customer-Saved References
+              </h2>
+              {!data.affiliateReferrals?.length ? (
+                <p className="text-[#94A3B8] py-4">No affiliate referrals logged yet.</p>
+              ) : (
+                <table className="w-full text-left border-collapse min-w-[760px]">
+                  <thead>
+                    <tr className="border-b border-white/10 text-[10px] font-mono uppercase text-[#94A3B8]">
+                      <th className="py-2 pr-3">Token</th>
+                      <th className="py-2 pr-3">Partner / Supplier</th>
+                      <th className="py-2 pr-3">Item</th>
+                      <th className="py-2 pr-3">Tagged Affiliate?</th>
+                      <th className="py-2 pr-3">External Ref</th>
+                      <th className="py-2 pr-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {data.affiliateReferrals.map((r) => (
+                      <tr key={r.referral_token}>
+                        <td className="py-2.5 pr-3 font-mono text-[#38D9FF]">{r.referral_token}</td>
+                        <td className="py-2.5 pr-3 text-white">{r.supplier_name}</td>
+                        <td className="py-2.5 pr-3 text-[#CBD5E1]">{r.item_title}</td>
+                        <td className="py-2.5 pr-3">{r.affiliate_tagged ? 'Yes' : 'Official Link'}</td>
+                        <td className="py-2.5 pr-3 font-mono text-[#ff98a2]">
+                          {r.external_booking_ref || '—'}
+                        </td>
+                        <td className="py-2.5 pr-3 text-[#94A3B8]">{r.customer_reported_status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
+          )}
 
-              <div className="space-glass rounded-2xl p-5 space-y-3 text-xs">
-                <h2 className="font-panchang text-sm font-bold uppercase text-white">
-                  Payment Gateways &amp; Signed Webhook Log ({data.webhookEvents.length})
-                </h2>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="rounded-xl border border-white/10 bg-black/40 p-3">
-                    <p className="font-bold text-white">Stripe</p>
-                    <p className="text-[11px] text-[#94A3B8]">
-                      Mode: {data.suppliers.gateways.stripe.mode} • Webhook:{' '}
-                      {data.suppliers.gateways.stripe.webhookConfigured ? 'Verified Secret Set' : 'Missing Secret'}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-white/10 bg-black/40 p-3">
-                    <p className="font-bold text-white">Razorpay</p>
-                    <p className="text-[11px] text-[#94A3B8]">
-                      Mode: {data.suppliers.gateways.razorpay.mode} • Webhook:{' '}
-                      {data.suppliers.gateways.razorpay.webhookConfigured ? 'Verified Secret Set' : 'Missing Secret'}
-                    </p>
-                  </div>
+          {tab === 'suppliers' && (
+            <section className="space-y-4">
+              {data.suppliers.registry && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  {Object.values(data.suppliers.registry).map((entry) => (
+                    <div key={entry.id} className="space-glass rounded-2xl p-4 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-bold text-white">{entry.name}</h3>
+                        <span className="rounded-full border border-white/15 px-2.5 py-0.5 font-mono text-[10px] text-[#38D9FF]">
+                          {entry.productionAccessStatus}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#94A3B8]">
+                        <strong>Auth:</strong> {entry.authMethod}
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8]">
+                        <strong>Commercial:</strong> {entry.commercialAgreementStatus}
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8]">
+                        <strong>Booking/Cancel Rights:</strong> {entry.bookingRights} • {entry.cancellationRights}
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8]">
+                        <strong>Rate Limit / Licence:</strong> {entry.rateLimits} — {entry.dataLicenceRestrictions}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-                <div className="space-y-1.5 max-h-60 overflow-y-auto">
-                  {data.webhookEvents.map((ev) => (
+              )}
+
+              <div className="space-glass rounded-2xl p-5 space-y-2 text-xs">
+                <h2 className="font-panchang text-sm font-bold uppercase text-white">
+                  Signed Webhook Deliveries ({data.webhookEvents.length})
+                </h2>
+                {data.webhookEvents.length === 0 ? (
+                  <p className="text-[#94A3B8]">No signed webhook events recorded yet.</p>
+                ) : (
+                  data.webhookEvents.map((ev) => (
                     <div key={ev.event_id} className="rounded-lg border border-white/10 bg-black/35 px-3 py-2 flex justify-between text-[11px]">
                       <span className="font-mono text-[#38D9FF]">
                         [{ev.gateway}] {ev.event_type}
                       </span>
                       <span className="text-[#94A3B8]">{new Date(ev.processed_at).toLocaleString()}</span>
                     </div>
-                  ))}
-                  {data.webhookEvents.length === 0 && (
-                    <p className="text-[#94A3B8]">No signed webhook deliveries recorded yet.</p>
-                  )}
-                </div>
+                  ))
+                )}
               </div>
             </section>
           )}
@@ -411,7 +477,7 @@ export function AdminDashboardPage() {
           {tab === 'tickets' && (
             <section className="space-glass rounded-2xl p-5 space-y-3 text-xs">
               <h2 className="font-panchang text-sm font-bold uppercase text-white">
-                Customer Support &amp; Dispute Escalations
+                Customer Support &amp; Grievance Queue
               </h2>
               {data.tickets.length === 0 ? (
                 <p className="text-[#94A3B8]">No support tickets opened yet.</p>
@@ -470,20 +536,37 @@ export function AdminDashboardPage() {
           )}
 
           {tab === 'audit' && (
-            <section className="space-glass rounded-2xl p-5 space-y-2 text-xs">
-              <h2 className="font-panchang text-sm font-bold uppercase text-white">
-                Security &amp; Payment Audit Logs
-              </h2>
-              {data.auditLogs.map((a) => (
-                <div key={a.id} className="rounded-lg border border-white/10 bg-black/35 px-3 py-2 flex flex-wrap justify-between gap-2 text-[11px]">
-                  <span className="font-mono text-[#ff98a2]">{a.action}</span>
-                  <span className="text-white">{a.actor_email || 'system'}</span>
-                  <span className="text-[#94A3B8]">
-                    {a.resource_type} {a.resource_id || ''} • {a.ip_address} •{' '}
-                    {new Date(a.created_at).toLocaleString()}
-                  </span>
+            <section className="space-y-4 text-xs">
+              {Boolean(data.securityAlerts?.length) && (
+                <div className="space-glass rounded-2xl p-5 space-y-2 border border-rose-400/35">
+                  <h2 className="font-panchang text-sm font-bold uppercase text-rose-300 flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4" />
+                    Security Alerts ({data.securityAlerts?.length})
+                  </h2>
+                  {data.securityAlerts?.map((a) => (
+                    <div key={a.id} className="rounded-lg border border-rose-400/20 bg-rose-950/30 px-3 py-2 flex justify-between text-[11px]">
+                      <span className="font-mono text-rose-200">{a.action}</span>
+                      <span className="text-[#CBD5E1]">{a.actor_email || 'anonymous'} • {a.ip_address}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
+
+              <div className="space-glass rounded-2xl p-5 space-y-2">
+                <h2 className="font-panchang text-sm font-bold uppercase text-white">
+                  Full Audit Trail ({data.auditLogs.length})
+                </h2>
+                {data.auditLogs.map((a) => (
+                  <div key={a.id} className="rounded-lg border border-white/10 bg-black/35 px-3 py-2 flex flex-wrap justify-between gap-2 text-[11px]">
+                    <span className="font-mono text-[#ff98a2]">{a.action}</span>
+                    <span className="text-white">{a.actor_email || 'system'}</span>
+                    <span className="text-[#94A3B8]">
+                      {a.resource_type} {a.resource_id || ''} • {a.ip_address} •{' '}
+                      {new Date(a.created_at).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </section>
           )}
         </>

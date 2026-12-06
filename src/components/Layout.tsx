@@ -634,7 +634,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 — Explore the World. Let AI Plan the Journey.
               </span>
             </div>
-            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-4 gap-y-1 text-[11px] md:pr-44">
+            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-3.5 gap-y-1 text-[11px] md:pr-44">
+              <Link to="/legal/about" className="hover:text-white transition">
+                About
+              </Link>
               <Link to="/legal/terms" className="hover:text-white transition">
                 Terms
               </Link>
@@ -644,8 +647,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <Link to="/legal/refunds" className="hover:text-white transition">
                 Refunds
               </Link>
-              <Link to="/legal/booking-policy" className="hover:text-white transition">
-                Booking Policy
+              <Link to="/legal/affiliate-disclosure" className="hover:text-white transition">
+                Affiliates &amp; Suppliers
+              </Link>
+              <Link to="/legal/grievance" className="hover:text-white transition">
+                Grievance
               </Link>
               <Link to="/support" className="text-[#ff98a2] hover:underline transition">
                 Support

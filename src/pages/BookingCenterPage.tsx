@@ -8,6 +8,7 @@ import {
   Cloud,
   CreditCard,
   Download,
+  ExternalLink,
   Lock,
   Plane,
   QrCode,
@@ -25,9 +26,13 @@ import { useTrip } from '../context/TripContext'
 import { CITIES, CITY_BY_ID } from '../data/countries'
 import { resolveAirportCode, searchFlightsBetween } from '../engine/bookingEngine'
 import {
+  createAffiliateRedirectApi,
+  fetchAffiliateReferralsApi,
   fetchSupplierHealthApi,
   requestOrderRefundApi,
+  saveExternalBookingRefApi,
   verifyStripeCheckoutSessionApi,
+  type AffiliateReferralRecord,
   type SupplierHealthSnapshot,
 } from '../services/cloudAuthService'
 import { formatDualPrice } from '../services/currencyService'
@@ -95,6 +100,18 @@ export function BookingCenterPage() {
   const [verifyingStripe, setVerifyingStripe] = useState(false)
   const [refundingRef, setRefundingRef] = useState<string | null>(null)
   const [supplierHealth, setSupplierHealth] = useState<SupplierHealthSnapshot | null>(null)
+  const [affiliateReferrals, setAffiliateReferrals] = useState<AffiliateReferralRecord[]>([])
+  const [redirectNotice, setRedirectNotice] = useState<{
+    supplierName: string
+    disclosure: string
+    referralToken: string
+    targetUrl: string
+  } | null>(null)
+  const [extSupplierName, setExtSupplierName] = useState('')
+  const [extCategory, setExtCategory] = useState('stay')
+  const [extItemTitle, setExtItemTitle] = useState('')
+  const [extBookingRef, setExtBookingRef] = useState('')
+  const [savingExtRef, setSavingExtRef] = useState(false)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null)
   const [latestConfirmation, setLatestConfirmation] = useState<BookingRecord | null>(null)
@@ -104,6 +121,14 @@ export function BookingCenterPage() {
       if (s) setSupplierHealth(s)
     })
   }, [])
+
+  useEffect(() => {
+    if (user) {
+      fetchAffiliateReferralsApi().then(setAffiliateReferrals)
+    } else {
+      setAffiliateReferrals([])
+    }
+  }, [user])
 
   useEffect(() => {
     if (user) {
@@ -281,6 +306,65 @@ export function BookingCenterPage() {
     }
   }
 
+  async function handleSupplierDirectHandoff(params: {
+    category: string
+    itemTitle: string
+    cityName?: string
+  }) {
+    setCheckoutError(null)
+    try {
+      const res = await createAffiliateRedirectApi({
+        category: params.category,
+        itemTitle: params.itemTitle,
+        cityName: params.cityName || currentTrip.city.name,
+        countryName: currentTrip.city.countryName,
+        arrivalDate: currentTrip.preferences.arrivalDate,
+        departureDate: currentTrip.preferences.departureDate,
+        travelers: currentTrip.preferences.travelers,
+        tripId: currentTrip.id,
+      })
+      setRedirectNotice({
+        supplierName: res.supplierName,
+        disclosure: res.disclosure,
+        referralToken: res.referralToken,
+        targetUrl: res.targetUrl,
+      })
+      if (user) {
+        fetchAffiliateReferralsApi().then(setAffiliateReferrals)
+      }
+    } catch (err) {
+      setCheckoutError(err instanceof Error ? err.message : 'Could not prepare supplier link.')
+    }
+  }
+
+  async function handleSaveExternalSupplierRef(e: React.FormEvent) {
+    e.preventDefault()
+    setCheckoutError(null)
+    if (!user) {
+      setAuthModalOpen(true)
+      return
+    }
+    setSavingExtRef(true)
+    try {
+      await saveExternalBookingRefApi({
+        supplierName: extSupplierName.trim(),
+        category: extCategory,
+        itemTitle: extItemTitle.trim(),
+        externalBookingRef: extBookingRef.trim(),
+        tripId: currentTrip.id,
+      })
+      setExtItemTitle('')
+      setExtBookingRef('')
+      setCheckoutNotice('Saved external supplier booking reference to your TripMind Wallet.')
+      const updated = await fetchAffiliateReferralsApi()
+      setAffiliateReferrals(updated)
+    } catch (err) {
+      setCheckoutError(err instanceof Error ? err.message : 'Failed to save reference.')
+    } finally {
+      setSavingExtRef(false)
+    }
+  }
+
   function downloadConfirmationPass(rec: BookingRecord) {
     const paidDual = formatDualPrice({
       usdAmount: rec.totalPaidUsd,
@@ -414,6 +498,40 @@ export function BookingCenterPage() {
         </div>
       )}
 
+      {/* Leaving TripMind — Official Supplier Direct Handoff Panel */}
+      {redirectNotice && (
+        <div className="rounded-2xl border border-[#38D9FF]/45 bg-[#061829]/90 p-4 text-xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[#38D9FF]">
+                STAGE B • LEAVING TRIPMIND FOR AUTHORISED SUPPLIER CHECKOUT (REFERRAL: {redirectNotice.referralToken})
+              </p>
+              <p className="font-bold text-white text-sm mt-0.5">
+                Proceed to {redirectNotice.supplierName}
+              </p>
+              <p className="text-[#CBD5E1] text-[11px] mt-0.5">{redirectNotice.disclosure}</p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={redirectNotice.targetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#38D9FF] px-4 py-2 text-xs font-bold text-[#050B18] hover:brightness-105"
+              >
+                Open Supplier Site <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+              <button
+                type="button"
+                onClick={() => setRedirectNotice(null)}
+                className="rounded-full border border-white/15 px-3 py-2 text-[11px] text-[#94A3B8] hover:text-white"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Booking Filter Tabs */}
       <div className="flex flex-wrap items-center gap-2">
         {(
@@ -473,8 +591,8 @@ export function BookingCenterPage() {
 
               {confirmedBookings.length === 0 ? (
                 <p className="text-xs text-[#b0b0b0] py-6">
-                  Complete the sandbox checkout on the right to generate your PNR numbers and digital
-                  travel vouchers.
+                  Complete payment on the right or save your supplier-direct confirmation reference
+                  below.
                 </p>
               ) : (
                 <div className="space-y-4">
@@ -549,6 +667,97 @@ export function BookingCenterPage() {
                   ))}
                 </div>
               )}
+
+              {/* External Supplier-Direct Reference Vault (Stage B Affiliate-First) */}
+              <div className="border-t border-white/10 pt-4 space-y-3">
+                <div>
+                  <p className="font-mono text-[10px] uppercase tracking-widest text-[#38D9FF]">
+                    STAGE B • SUPPLIER-DIRECT BOOKING REFERENCES
+                  </p>
+                  <p className="text-xs text-[#b0b0b0] mt-0.5">
+                    After booking directly with Booking.com, an airline, Viator, or Rail Europe,
+                    save your external PNR/reference here. Recorded as self-reported until supplier API
+                    reconciliation.
+                  </p>
+                </div>
+
+                <form onSubmit={handleSaveExternalSupplierRef} className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <input
+                    type="text"
+                    required
+                    value={extSupplierName}
+                    onChange={(e) => setExtSupplierName(e.target.value)}
+                    placeholder="Supplier (e.g. Booking.com / IndiGo / Viator) *"
+                    className="rounded-xl border border-white/15 bg-black/55 px-3 py-2 text-white placeholder:text-[#64748B]"
+                  />
+                  <select
+                    value={extCategory}
+                    onChange={(e) => setExtCategory(e.target.value)}
+                    className="rounded-xl border border-white/15 bg-[#080b12] px-3 py-2 text-white"
+                  >
+                    <option value="stay">Hotel / Accommodation</option>
+                    <option value="flight">Flight Ticket</option>
+                    <option value="activity">Tour / Activity Ticket</option>
+                    <option value="transport">Rail / Transfer</option>
+                    <option value="restaurant">Restaurant Reservation</option>
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    value={extItemTitle}
+                    onChange={(e) => setExtItemTitle(e.target.value)}
+                    placeholder="Property / Flight / Experience Name *"
+                    className="rounded-xl border border-white/15 bg-black/55 px-3 py-2 text-white placeholder:text-[#64748B]"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={extBookingRef}
+                      onChange={(e) => setExtBookingRef(e.target.value)}
+                      placeholder="External Ref / PNR *"
+                      className="flex-1 rounded-xl border border-white/15 bg-black/55 px-3 py-2 text-white placeholder:text-[#64748B]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingExtRef}
+                      className="rounded-xl bg-[#38D9FF] px-3.5 py-2 font-bold text-[#050B18] shrink-0 disabled:opacity-50"
+                    >
+                      {savingExtRef ? 'Saving…' : 'Save Ref'}
+                    </button>
+                  </div>
+                </form>
+
+                {affiliateReferrals.length > 0 && (
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {affiliateReferrals.map((ref) => (
+                      <div
+                        key={ref.referral_token}
+                        className="rounded-xl border border-white/10 bg-black/45 p-3 text-xs flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <span className="font-mono text-[10px] text-[#38D9FF]">
+                            {ref.referral_token} • {ref.supplier_name}
+                          </span>
+                          <p className="font-semibold text-white">{ref.item_title}</p>
+                          <p className="text-[10px] text-[#94A3B8]">
+                            Status: {ref.customer_reported_status}
+                            {ref.external_booking_ref ? ` • External Ref: ${ref.external_booking_ref}` : ''}
+                          </p>
+                        </div>
+                        <a
+                          href={ref.target_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1 text-[10px] text-[#ff98a2] hover:border-[#ff98a2]"
+                        >
+                          Partner <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </section>
           )}
 
@@ -750,23 +959,38 @@ export function BookingCenterPage() {
                             subClassName="text-[9px] text-[#888]"
                           />
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => selectFlightIntoCart(flt, flightDate)}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold transition ${
-                            inCart
-                              ? 'bg-emerald-400 text-black'
-                              : 'bg-[#ff98a2] text-black hover:brightness-105'
-                          }`}
-                        >
-                          {inCart ? (
-                            <>
-                              <Check className="h-3.5 w-3.5" /> Selected
-                            </>
-                          ) : (
-                            'Select Flight'
-                          )}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSupplierDirectHandoff({
+                                category: 'flight',
+                                itemTitle: `${flt.fromCity} to ${flt.toCity} (${flt.carrier})`,
+                                cityName: flt.toCity,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-full border border-[#38D9FF]/40 bg-[#38D9FF]/10 px-3 py-2 text-[11px] font-bold text-[#38D9FF] hover:bg-[#38D9FF] hover:text-black transition"
+                          >
+                            Book Direct <ExternalLink className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => selectFlightIntoCart(flt, flightDate)}
+                            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold transition ${
+                              inCart
+                                ? 'bg-emerald-400 text-black'
+                                : 'bg-[#ff98a2] text-black hover:brightness-105'
+                            }`}
+                          >
+                            {inCart ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" /> Selected
+                              </>
+                            ) : (
+                              'Select Flight'
+                            )}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )
@@ -859,20 +1083,36 @@ export function BookingCenterPage() {
                             ({currentTrip.days.length} nights)
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            selectHotel(fit.hotel.id)
-                            selectStayIntoCart(fit.hotel, roomTier, roomMultiplier)
-                          }}
-                          className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${
-                            isActive
-                              ? 'bg-emerald-400 text-black'
-                              : 'bg-white/10 text-white hover:bg-[#ff98a2] hover:text-black'
-                          }`}
-                        >
-                          {isActive ? 'In Cart' : 'Select Stay'}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSupplierDirectHandoff({
+                                category: 'stay',
+                                itemTitle: fit.hotel.name,
+                                cityName: currentTrip.city.name,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-full border border-[#38D9FF]/40 bg-[#38D9FF]/10 px-2.5 py-1.5 text-[10px] font-bold text-[#38D9FF] hover:bg-[#38D9FF] hover:text-black transition"
+                            title="Open authorised partner search & pay directly with supplier"
+                          >
+                            Book Direct <ExternalLink className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectHotel(fit.hotel.id)
+                              selectStayIntoCart(fit.hotel, roomTier, roomMultiplier)
+                            }}
+                            className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${
+                              isActive
+                                ? 'bg-emerald-400 text-black'
+                                : 'bg-white/10 text-white hover:bg-[#ff98a2] hover:text-black'
+                            }`}
+                          >
+                            {isActive ? 'In Cart' : 'Select Stay'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )
@@ -929,9 +1169,25 @@ export function BookingCenterPage() {
                           className="font-anton text-xl text-white"
                           subClassName="text-[10px] font-mono text-[#38D9FF]"
                         />
-                        <span className="text-[10px] text-emerald-300 font-semibold mt-0.5 block">
-                          {item.selected ? 'Included' : 'Click to add'}
-                        </span>
+                        <div className="flex items-center gap-2 mt-1 justify-end">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleSupplierDirectHandoff({
+                                category: 'transport',
+                                itemTitle: item.title,
+                                cityName: item.cityName,
+                              })
+                            }}
+                            className="text-[10px] font-bold text-[#38D9FF] hover:underline inline-flex items-center gap-0.5"
+                          >
+                            Partner <ExternalLink className="h-2.5 w-2.5" />
+                          </button>
+                          <span className="text-[10px] text-emerald-300 font-semibold">
+                            {item.selected ? 'Included' : 'Click to add'}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -964,11 +1220,10 @@ export function BookingCenterPage() {
                 {bookingCart
                   .filter((i) => i.category === 'activity')
                   .map((item) => (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
                       onClick={() => toggleBookingCartItem(item.id)}
-                      className={`text-left rounded-2xl border p-4 space-y-1.5 transition ${
+                      className={`cursor-pointer text-left rounded-2xl border p-4 space-y-1.5 transition ${
                         item.selected
                           ? 'border-[#ff98a2] bg-[#ff98a2]/10'
                           : 'border-white/12 bg-[#080b12] opacity-65 hover:opacity-100'
@@ -982,15 +1237,29 @@ export function BookingCenterPage() {
                       </div>
                       <h3 className="text-xs font-bold text-white line-clamp-1">{item.title}</h3>
                       <p className="text-[11px] text-[#b0b0b0] line-clamp-1">{item.subtitle}</p>
-                      <div className="pt-1">
+                      <div className="pt-1 flex items-center justify-between gap-2">
                         <DualPrice
                           usd={item.totalUsd}
                           localCountry={destinationCountry}
                           className="font-anton text-lg text-white"
                           subClassName="text-[10px] font-mono text-[#38D9FF]"
                         />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void handleSupplierDirectHandoff({
+                              category: 'activity',
+                              itemTitle: item.title,
+                              cityName: item.cityName,
+                            })
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#38D9FF]/40 bg-[#38D9FF]/10 px-2.5 py-1 text-[10px] font-bold text-[#38D9FF] hover:bg-[#38D9FF] hover:text-black transition"
+                        >
+                          Viator / Direct <ExternalLink className="h-2.5 w-2.5" />
+                        </button>
                       </div>
-                    </button>
+                    </div>
                   ))}
               </div>
             </section>

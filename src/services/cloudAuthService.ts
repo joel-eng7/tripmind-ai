@@ -10,6 +10,44 @@ export interface AuthUser {
   homeCurrency?: string
 }
 
+export interface BusinessProfileSnapshot {
+  brandName: string
+  entityType: string
+  legalName: string
+  operatingCountry: string
+  operatingBase: string
+  reportingCurrency: string
+  registeredAddress: string
+  supportEmail: string
+  grievanceOfficer: string
+  gstin: string
+  entityConfigured: boolean
+}
+
+export interface ActivationStageSnapshot {
+  stage: string
+  title: string
+  status: string
+  summary: string
+}
+
+export interface SupplierRegistryEntry {
+  id: string
+  name: string
+  category: string
+  apiEnvironment: string
+  authMethod: string
+  availableEndpoints: string[]
+  productionAccessStatus: string
+  commercialAgreementStatus: string
+  bookingRights: string
+  cancellationRights: string
+  refundProcedure: string
+  supportContact: string
+  rateLimits: string
+  dataLicenceRestrictions: string
+}
+
 export interface SupplierHealthSnapshot {
   flights: { configured: boolean; provider: string; status: string }
   hotels: { configured: boolean; provider: string; status: string }
@@ -20,6 +58,25 @@ export interface SupplierHealthSnapshot {
     stripe: { configured: boolean; mode: string; webhookConfigured: boolean }
     razorpay: { configured: boolean; mode: string; webhookConfigured: boolean }
   }
+  businessProfile?: BusinessProfileSnapshot
+  activationStages?: ActivationStageSnapshot[]
+  registry?: Record<string, SupplierRegistryEntry>
+}
+
+export interface AffiliateReferralRecord {
+  referral_token: string
+  partner_id: string
+  supplier_name: string
+  category: string
+  item_title: string
+  destination_city?: string
+  target_url: string
+  affiliate_tagged: boolean
+  external_booking_ref?: string
+  customer_reported_status: string
+  notes?: string
+  created_at: string
+  updated_at: string
 }
 
 export async function fetchAuthMe(): Promise<{
@@ -151,6 +208,65 @@ export async function fetchSupplierHealthApi(): Promise<SupplierHealthSnapshot |
     return (await res.json()) as SupplierHealthSnapshot
   } catch {
     return null
+  }
+}
+
+export async function createAffiliateRedirectApi(payload: {
+  category: string
+  itemTitle: string
+  cityName?: string
+  countryName?: string
+  arrivalDate?: string
+  departureDate?: string
+  travelers?: number
+  tripId?: string
+}): Promise<{
+  referralToken: string
+  partnerId: string
+  supplierName: string
+  targetUrl: string
+  affiliateTagged: boolean
+  disclosure: string
+}> {
+  const res = await fetch('/api/bookings/affiliate-redirect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data?.error || 'Could not generate supplier redirect.')
+  return data
+}
+
+export async function saveExternalBookingRefApi(payload: {
+  referralToken?: string
+  supplierName: string
+  category: string
+  itemTitle: string
+  externalBookingRef: string
+  tripId?: string
+  notes?: string
+}): Promise<{ ok: boolean; referralToken: string; externalBookingRef: string }> {
+  const res = await fetch('/api/bookings/save-external-ref', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data?.error || 'Could not save supplier reference.')
+  return data
+}
+
+export async function fetchAffiliateReferralsApi(): Promise<AffiliateReferralRecord[]> {
+  try {
+    const res = await fetch('/api/bookings/referrals', { credentials: 'include' })
+    if (!res.ok) return []
+    const data = (await res.json()) as { referrals?: AffiliateReferralRecord[] }
+    return Array.isArray(data.referrals) ? data.referrals : []
+  } catch {
+    return []
   }
 }
 

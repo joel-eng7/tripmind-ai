@@ -1,4 +1,5 @@
 import { getSql, hasDatabaseConfigured } from './_lib/db.js'
+import { getActivationStagesStatus, getBusinessProfile } from './_lib/businessConfig.js'
 import { getSupplierHealthStatus } from './_lib/suppliers.js'
 
 export default async function handler(_req, res) {
@@ -15,8 +16,10 @@ export default async function handler(_req, res) {
   const suppliers = getSupplierHealthStatus()
   res.status(200).json({
     ok: true,
-    service: 'TripMind AI Production-Hardened API',
+    service: 'TripMind AI Commercial-Grade Platform API',
     timestamp: new Date().toISOString(),
+    businessProfile: getBusinessProfile(),
+    activationStages: getActivationStagesStatus(suppliers),
     providers: {
       databaseConfigured: hasDatabaseConfigured(),
       databaseReachable: dbReachable,

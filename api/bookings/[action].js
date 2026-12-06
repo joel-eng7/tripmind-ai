@@ -10,9 +10,11 @@ import {
   verifySameOrigin,
 } from '../_lib/security.js'
 import {
+  buildSupplierRedirectOffer,
   computeAuthoritativeOrderQuote,
   getSupplierHealthStatus,
 } from '../_lib/suppliers.js'
+import { getActivationStagesStatus, getBusinessProfile } from '../_lib/businessConfig.js'
 import {
   createRazorpayOrder,
   createRazorpayRefund,
@@ -55,7 +57,168 @@ function resolveAction(req) {
 
 async function handleSuppliers(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' })
-  return res.status(200).json(getSupplierHealthStatus())
+  const suppliers = getSupplierHealthStatus()
+  return res.status(200).json({
+    ...suppliers,
+    businessProfile: getBusinessProfile(),
+    activationStages: getActivationStagesStatus(suppliers),
+  })
+}
+
+async function handleAffiliateRedirect(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+  const rl = checkRateLimit('affiliate-redirect', getClientIp(req), 40, 60_000)
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `Rate limit reached. Retry in ${rl.retryAfterSec}s.` })
+  }
+
+  const body = req.body || {}
+  const category = sanitizeText(body.category || 'activity', 30)
+  const itemTitle = sanitizeText(body.itemTitle || body.title, 140)
+  const cityName = sanitizeText(body.cityName, 80)
+  const countryName = sanitizeText(body.countryName, 80)
+  const arrivalDate = sanitizeText(body.arrivalDate, 20)
+  const departureDate = sanitizeText(body.departureDate, 20)
+  const travelers = Math.max(1, Math.min(20, Number(body.travelers) || 2))
+  const tripId = sanitizeText(body.tripId, 60) || 'tripmind-trip'
+
+  if (!itemTitle) {
+    return res.status(400).json({ error: 'itemTitle is required for supplier redirect.' })
+  }
+
+  const offer = buildSupplierRedirectOffer({
+    category,
+    itemTitle,
+    cityName,
+    countryName,
+    arrivalDate,
+    departureDate,
+    travelers,
+  })
+
+  const referralToken = makeRef('REF')
+  let authUser = null
+  try {
+    authUser = await getAuthenticatedUser(req)
+  } catch {
+    authUser = null
+  }
+
+  if (hasDatabaseConfigured()) {
+    try {
+      await ensureSchema()
+      const sql = getSql()
+      await sql`
+        INSERT INTO affiliate_referrals (
+          id, referral_token, user_id, trip_id, partner_id, supplier_name,
+          category, item_title, destination_city, target_url, affiliate_tagged
+        )
+        VALUES (
+          ${`aff_${crypto.randomUUID()}`}, ${referralToken}, ${authUser?.id || null},
+          ${tripId}, ${offer.partnerId}, ${offer.supplierName},
+          ${category}, ${itemTitle}, ${cityName || null}, ${offer.targetUrl}, ${offer.affiliateTagged}
+        )
+      `
+      await recordAuditLog(sql, {
+        actorUserId: authUser?.id,
+        actorEmail: authUser?.email,
+        action: 'affiliate.redirect_created',
+        resourceType: 'affiliate_referral',
+        resourceId: referralToken,
+        req,
+        metadata: { partnerId: offer.partnerId, category, affiliateTagged: offer.affiliateTagged },
+      })
+    } catch (err) {
+      console.error('[bookings/affiliate-redirect]', err)
+    }
+  }
+
+  return res.status(200).json({
+    ok: true,
+    referralToken,
+    ...offer,
+  })
+}
+
+async function handleSaveExternalRef(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+  if (!hasDatabaseConfigured()) {
+    return res.status(503).json({ error: 'Database not configured.' })
+  }
+  const user = await getAuthenticatedUser(req)
+  if (!user) {
+    return res.status(401).json({ error: 'Please sign in to save your supplier booking references across devices.' })
+  }
+
+  const body = req.body || {}
+  const referralToken = sanitizeText(body.referralToken, 40) || makeRef('EXT')
+  const supplierName = sanitizeText(body.supplierName, 100) || 'External Travel Supplier'
+  const category = sanitizeText(body.category, 30) || 'stay'
+  const itemTitle = sanitizeText(body.itemTitle, 140)
+  const externalBookingRef = sanitizeText(body.externalBookingRef, 80)
+  const tripId = sanitizeText(body.tripId, 60) || 'tripmind-trip'
+  const notes = sanitizeText(body.notes, 300)
+
+  if (!itemTitle || !externalBookingRef) {
+    return res.status(400).json({ error: 'Supplier item title and booking reference are required.' })
+  }
+
+  await ensureSchema()
+  const sql = getSql()
+  await sql`
+    INSERT INTO affiliate_referrals (
+      id, referral_token, user_id, trip_id, partner_id, supplier_name,
+      category, item_title, target_url, affiliate_tagged,
+      external_booking_ref, customer_reported_status, notes, updated_at
+    )
+    VALUES (
+      ${`aff_${crypto.randomUUID()}`}, ${referralToken}, ${user.id}, ${tripId},
+      'customer_direct', ${supplierName}, ${category}, ${itemTitle}, 'https://tripmind-ai-chi.vercel.app',
+      false, ${externalBookingRef}, 'customer_reported_reference', ${notes || null}, NOW()
+    )
+    ON CONFLICT (referral_token) DO UPDATE SET
+      user_id = COALESCE(affiliate_referrals.user_id, ${user.id}),
+      external_booking_ref = EXCLUDED.external_booking_ref,
+      customer_reported_status = 'customer_reported_reference',
+      notes = COALESCE(EXCLUDED.notes, affiliate_referrals.notes),
+      updated_at = NOW()
+  `
+  await recordAuditLog(sql, {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: 'affiliate.external_ref_saved',
+    resourceType: 'affiliate_referral',
+    resourceId: referralToken,
+    req,
+    metadata: { supplierName, externalBookingRef },
+  })
+
+  return res.status(200).json({
+    ok: true,
+    referralToken,
+    externalBookingRef,
+    customerReportedStatus: 'customer_reported_reference',
+  })
+}
+
+async function handleReferralsList(req, res) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' })
+  if (!hasDatabaseConfigured()) return res.status(200).json({ referrals: [] })
+  const user = await getAuthenticatedUser(req)
+  if (!user) return res.status(200).json({ referrals: [] })
+
+  await ensureSchema()
+  const sql = getSql()
+  const rows = await sql`
+    SELECT referral_token, partner_id, supplier_name, category, item_title,
+           destination_city, target_url, affiliate_tagged, external_booking_ref,
+           customer_reported_status, notes, created_at, updated_at
+    FROM affiliate_referrals
+    WHERE user_id = ${user.id}
+    ORDER BY updated_at DESC
+    LIMIT 30
+  `
+  return res.status(200).json({ referrals: rows })
 }
 
 async function handleList(req, res) {
@@ -222,13 +385,15 @@ async function handleCheckout(req, res) {
         INSERT INTO orders (
           id, order_ref, user_id, trip_id, idempotency_key,
           currency, subtotal_cents, fee_cents, discount_cents, total_cents,
-          fx_rate, fx_source, pricing_snapshot, payment_status, supplier_status,
-          gateway, traveler_name, traveler_email, traveler_phone, cancellation_policy
+          inr_reporting_paise, inr_fx_rate, fx_rate, fx_source, pricing_snapshot,
+          payment_status, supplier_status, gateway, traveler_name, traveler_email,
+          traveler_phone, cancellation_policy
         )
         VALUES (
           ${orderId}, ${bookingRef}, ${authUser?.id || null}, ${tripId}, ${idempotencyKey},
           'INR', ${quote.subtotalCents}, ${quote.feeCents}, ${quote.discountCents}, ${quote.totalCents},
-          ${quote.fxRate}, ${quote.fxSource}, ${JSON.stringify(quote)}::jsonb, 'pending', 'awaiting_supplier_activation',
+          ${quote.inrReportingPaise}, ${quote.inrFxRate}, ${quote.fxRate}, ${quote.fxSource},
+          ${JSON.stringify(quote)}::jsonb, 'pending', 'pending_supplier_confirmation',
           'razorpay', ${travelerName}, ${travelerEmail}, ${travelerPhone}, ${quote.cancellationPolicy}
         )
       `
@@ -389,13 +554,15 @@ async function handleCheckout(req, res) {
       INSERT INTO orders (
         id, order_ref, user_id, trip_id, idempotency_key,
         currency, subtotal_cents, fee_cents, discount_cents, total_cents,
-        fx_rate, fx_source, pricing_snapshot, payment_status, supplier_status,
-        gateway, traveler_name, traveler_email, traveler_phone, cancellation_policy
+        inr_reporting_paise, inr_fx_rate, fx_rate, fx_source, pricing_snapshot,
+        payment_status, supplier_status, gateway, traveler_name, traveler_email,
+        traveler_phone, cancellation_policy
       )
       VALUES (
         ${orderId}, ${bookingRef}, ${authUser?.id || null}, ${tripId}, ${idempotencyKey},
         ${quote.currency}, ${quote.subtotalCents}, ${quote.feeCents}, ${quote.discountCents}, ${quote.totalCents},
-        ${quote.fxRate}, ${quote.fxSource}, ${JSON.stringify(quote)}::jsonb, 'pending', 'awaiting_supplier_activation',
+        ${quote.inrReportingPaise}, ${quote.inrFxRate}, ${quote.fxRate}, ${quote.fxSource},
+        ${JSON.stringify(quote)}::jsonb, 'pending', 'pending_supplier_confirmation',
         'stripe', ${travelerName}, ${travelerEmail}, ${travelerPhone}, ${quote.cancellationPolicy}
       )
     `
@@ -496,11 +663,11 @@ async function handleVerifyStripe(req, res) {
     }
 
     const isLive = stripeSecret.startsWith('sk_live_')
-    const paymentStatus = isLive ? 'paid_live' : 'paid_sandbox'
+    const paymentStatus = 'captured'
     const bookingRef = session.metadata?.bookingRef || makeRef('TRIP')
     const confirmedStatus = isLive
-      ? 'Payment Verified (Stripe Live) — Awaiting Supplier Confirmation'
-      : 'Payment Verified (Stripe Sandbox) — Awaiting Supplier Activation'
+      ? 'Payment Captured (Stripe Live) — Pending Supplier Confirmation'
+      : 'Payment Captured (Stripe Sandbox) — Pending Supplier Activation'
     const nowIso = new Date().toISOString()
 
     await ensureSchema()
@@ -645,8 +812,7 @@ async function handleVerifyRazorpay(req, res) {
 
     await ensureSchema()
     const sql = getSql()
-    const isLive = String(process.env.RAZORPAY_KEY_ID || '').startsWith('rzp_live_')
-    const paymentStatus = isLive ? 'paid_live' : 'paid_sandbox'
+    const paymentStatus = 'captured'
 
     await sql`
       UPDATE payments
@@ -668,7 +834,7 @@ async function handleVerifyRazorpay(req, res) {
       resourceType: 'payment',
       resourceId: paymentId,
       req,
-      metadata: { razorpayOrderId: orderId, status: payment.status },
+      metadata: { razorpayOrderId: orderId, status: payment.status, gatewayMode: process.env.RAZORPAY_KEY_ID?.startsWith('rzp_live_') ? 'live' : 'test' },
     })
 
     return res.status(200).json({ paid: true, paymentId, orderId, paymentStatus })
@@ -701,7 +867,7 @@ async function handleRefund(req, res) {
   const rows = await sql`
     SELECT o.*, p.id AS payment_id, p.gateway_order_id, p.gateway_payment_id, p.payment_intent_id
     FROM orders o
-    LEFT JOIN payments p ON p.order_id = o.id AND p.status IN ('paid_sandbox', 'paid_live')
+    LEFT JOIN payments p ON p.order_id = o.id AND p.status IN ('captured', 'authorised', 'paid_sandbox', 'paid_live')
     WHERE o.order_ref = ${orderRef}
     LIMIT 1
   `
@@ -718,7 +884,7 @@ async function handleRefund(req, res) {
     return res.status(403).json({ error: 'Not authorized to refund this order.' })
   }
 
-  if (order.payment_status !== 'paid_sandbox' && order.payment_status !== 'paid_live') {
+  if (!['captured', 'authorised', 'paid_sandbox', 'paid_live'].includes(order.payment_status)) {
     return res.status(400).json({ error: `Cannot refund order with status "${order.payment_status}".` })
   }
 
@@ -780,7 +946,7 @@ async function handleRefund(req, res) {
     await sql`
       UPDATE orders
       SET payment_status = ${nextPaymentStatus},
-          supplier_status = 'cancelled',
+          supplier_status = ${isPartial ? 'cancelled' : 'refunded'},
           updated_at = NOW()
       WHERE id = ${order.id}
     `
@@ -864,6 +1030,9 @@ export default async function handler(req, res) {
   }
   const action = resolveAction(req)
   if (action === 'suppliers') return handleSuppliers(req, res)
+  if (action === 'affiliate-redirect') return handleAffiliateRedirect(req, res)
+  if (action === 'save-external-ref') return handleSaveExternalRef(req, res)
+  if (action === 'referrals') return handleReferralsList(req, res)
   if (action === 'list') return handleList(req, res)
   if (action === 'quote') return handleQuote(req, res)
   if (action === 'checkout') return handleCheckout(req, res)
